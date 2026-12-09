@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phantasy Star Algol Classic — ROM Builder (Windows)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="algol-emblem">✦</div>
+      <div>
+        <h1 id="app-title">Phantasy Star Algol Classic</h1>
+        <p class="subtitle" id="builder-subtitle">PC Static Recompilation Builder • Windows x64</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="trilogy-badge" class="badge badge-warn">Verificando ROMs...</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="panel active">
+      <div class="panel-header">
+        <div>
+          <h2 id="builder-heading">Configuração de Build &amp; ROMs</h2>
+          <p class="muted" id="builder-desc">
+            Selecione o idioma, a API da sua placa gráfica e as 3 ROMs da trilogia para gerar o executável recompilado.
+            As demais opções (Menu Principal, Modo Classic, Estilos Gráficos, HUD 4:3/16:9 e Multiplicadores) ficam dentro do jogo.
+          </p>
+        </div>
+        <button id="btn-rebuild" class="btn btn-primary">⚡ Recompilar / Buildar</button>
+      </div>
+
+      <div class="build-settings-row">
+        <label class="opt-field">
+          <span id="label-lang">Idioma</span>
+          <select id="cfg-lang">
+            <option value="pt-BR">Português (pt-BR)</option>
+            <option value="en-US">English (en-US)</option>
+            <option value="ja-JP">日本語 (ja-JP)</option>
+          </select>
+        </label>
+
+        <label class="opt-field">
+          <span id="label-gpu">Placa Gráfica / API de Renderização</span>
+          <select id="cfg-gpu">
+            <option value="auto">Automático (Recomendado)</option>
+            <option value="d3d11">Direct3D 11 (Windows Padrão — NVIDIA / AMD / Intel)</option>
+            <option value="vulkan">Vulkan (GPUs Modernas — Máxima Performance)</option>
+            <option value="opengl">OpenGL 4.5 (Compatibilidade / GPUs Antigas)</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="rom-slots" class="slot-grid"></div>
+
+      <div class="rebuild-box">
+        <div class="rebuild-header">
+          <strong id="label-log">Log do Pipeline (Ingestão + Deinterleave + Recompilação Z80 / M68K)</strong>
+          <span id="rebuild-status" class="muted">Pronto</span>
+        </div>
+        <div class="progress-track"><div id="rebuild-progress" class="progress-bar"></div></div>
+        <pre id="rebuild-log" class="console-log">Aguardando comando de Rebuild...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

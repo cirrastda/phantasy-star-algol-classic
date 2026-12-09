@@ -1,0 +1,35 @@
+# Copyrighted ROMs and save files MUST NEVER be committed to Git
+roms/
+*.sms
+*.smd
+*.gen
+*.bin
+*.gsv
+*.srm
+
+# Build outputs and generated recompilation artifacts
+build/
+out/
+dist/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+
+# IDE & OS
+.vs/
+.vscode/*
+!.vscode/tasks.json
+!.vscode/launch.json
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
+
+# Node / Temp
+node_modules/
+npm-debug.log*
+.cache/

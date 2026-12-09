@@ -1,0 +1,20 @@
+{
+  "gameId": "ps4",
+  "language": "pt-BR",
+  "fontProfile": "latin_extended_8x8",
+  "strings": {
+    "0x0001": "Chaz",
+    "0x0002": "Alys",
+    "0x0003": "Hahn",
+    "0x0004": "Rune",
+    "0x0005": "Rika",
+    "0x0010": "Piata",
+    "0x0011": "Motavia",
+    "0x0012": "Dezoris",
+    "0x0020": "Lutar",
+    "0x0021": "Técnica",
+    "0x0022": "Habilidade",
+    "0x0023": "Macro",
+    "0x0030": "Vitória! Experiência e Mesetas calculadas."
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "gameId": "ps2",
+  "language": "pt-BR",
+  "fontProfile": "latin_extended_8x8",
+  "strings": {
+    "0x0001": "Rolf",
+    "0x0002": "Nei",
+    "0x0003": "Rudo",
+    "0x0004": "Amy",
+    "0x0010": "Paseo",
+    "0x0011": "Motavia",
+    "0x0012": "Dezoris",
+    "0x0020": "Lutar",
+    "0x0021": "Técnica",
+    "0x0022": "Item",
+    "0x0023": "Defender",
+    "0x0030": "Batalha concluída! Recompensas aplicadas."
+  }
+}

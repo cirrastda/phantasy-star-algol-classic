@@ -1,0 +1,92 @@
+name: CI — Phantasy Star Algol Classic
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rom-legal-guardrail:
+    name: Guardrail — Zero Copyrighted ROMs / Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no ROMs, saves, or copyrighted binaries are tracked
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORBIDDEN=$(git ls-files | grep -iE '(^roms/|\.(sms|smd|bin|gen|gsv|srm|sav)$)' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Copyrighted ROM or save files detected in repository:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          echo "OK: Repository is 100% free of copyrighted ROMs and save files."
+
+      - name: Verify .gitignore protects roms/ and build/
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pattern in 'roms/' '*.sms' '*.smd' '*.bin' '*.gsv' 'build/'; do
+            grep -Fq "$pattern" .gitignore || { echo "::error::Missing '$pattern' in .gitignore"; exit 1; }
+          done
+          echo "OK: .gitignore legal guardrails verified."
+
+  node-tests-and-packaging:
+    name: Automated Tests & ROM-Free Packaging (${{ matrix.os }})
+    needs: rom-legal-guardrail
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run full automated test suite
+        run: npm test
+
+      - name: Stage and verify ROM-free Windows package
+        run: npm run package:windows
+
+  cpp20-windows-build:
+    name: Native Windows x64 C++20 Build & CTest
+    needs: rom-legal-guardrail
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        shell: pwsh
+        run: choco install ninja -y
+
+      - name: Configure CMake (windows-x64-debug)
+        run: cmake --preset windows-x64-debug
+
+      - name: Build PhantasyStarAlgolClassic & algol_core_tests
+        run: cmake --build --preset windows-x64-debug
+
+      - name: Run C++20 CTest suite
+        run: ctest --preset windows-x64-debug --output-on-failure

@@ -1,0 +1,20 @@
+{
+  "name": "phantasy-star-algol-classic",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phantasy Star Algol Classic — PC Static Recompilation project for Phantasy Star I (SMS), II (MD) and IV (MD) on Windows",
+  "type": "module",
+  "scripts": {
+    "launcher": "node tools/launcher/server.mjs",
+    "rom:ingest": "node tools/rom_pipeline/cli.mjs --roms-dir roms --out-dir build/rom_pipeline",
+    "recomp:stub": "node tools/recomp/cli.mjs --manifest build/rom_pipeline/rom_manifest.json --out-dir build/generated_recomp",
+    "recomp:all": "node tools/recomp/cli.mjs --manifest build/rom_pipeline/rom_manifest.json --out-dir build/generated_recomp",
+    "runtime:headless": "node -e \"import('./tools/runtime/headless_runner.mjs').then(m => console.log(JSON.stringify(m.runHeadlessTrilogyBoot(), null, 2)))\"",
+    "package:windows": "node tools/packaging/package_windows.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "verify:all": "node --test tests/*.test.mjs && node tools/rom_pipeline/cli.mjs --roms-dir roms --out-dir build/rom_pipeline && node tools/recomp/cli.mjs --manifest build/rom_pipeline/rom_manifest.json --out-dir build/generated_recomp"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

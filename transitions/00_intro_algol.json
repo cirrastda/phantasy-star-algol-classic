@@ -1,0 +1,35 @@
+{
+  "id": "00_intro_algol",
+  "order": 0,
+  "fromGame": null,
+  "toGame": "ps1",
+  "musicCue": "algol_overture",
+  "background": "starfield_algol",
+  "skippable": true,
+  "slides": [
+    {
+      "id": "intro_01",
+      "effectIn": "fade_in",
+      "effectOut": "crossfade",
+      "durationMs": 5500,
+      "typingSpeedMs": 35,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE ABERTURA — SLIDE 1]\nO Sistema Solar Algol: Palma, Motavia e Dezoris. Três mundos ligados por um destino milenar.",
+        "en-US": "[FILL INTRO TEXT — SLIDE 1]\nThe Algol Star System: Palma, Motavia, and Dezoris. Three worlds bound by a millennial destiny.",
+        "ja-JP": "[オープニングテキスト記入 — スライド1]\nアルゴル太陽系――パルマ、モタビア、デゾリス。千年の運命で結ばれた三つの星。"
+      }
+    },
+    {
+      "id": "intro_02",
+      "effectIn": "typewriter",
+      "effectOut": "fade_out",
+      "durationMs": 5500,
+      "typingSpeedMs": 30,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE ABERTURA — SLIDE 2]\nAW 342. A sombra de Lassic recai sobre Palma, e a jornada de Alis Landale está prestes a começar.",
+        "en-US": "[FILL INTRO TEXT — SLIDE 2]\nAW 342. Lassic's shadow falls upon Palma, and Alis Landale's journey is about to begin.",
+        "ja-JP": "[オープニングテキスト記入 — スライド2]\nAW342年。ラシークの影がパルマを覆い、アリサの旅が今始まろうとしている。"
+      }
+    }
+  ]
+}

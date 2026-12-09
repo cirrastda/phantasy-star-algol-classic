@@ -1,0 +1,35 @@
+{
+  "id": "02_ps2_to_ps4",
+  "order": 2,
+  "fromGame": "ps2",
+  "toGame": "ps4",
+  "musicCue": "great_collapse_elegy",
+  "background": "motavia_ruins",
+  "skippable": true,
+  "slides": [
+    {
+      "id": "ps2_to_ps4_01",
+      "effectIn": "glow_reveal",
+      "effectOut": "crossfade",
+      "durationMs": 6500,
+      "typingSpeedMs": 32,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE TRANSIÇÃO PS2 -> PS4 — SLIDE 1]\nApós a queda de Mother Brain e a destruição de Palma, o Grande Colapso mergulhou Algol na ruína...",
+        "en-US": "[FILL PS2 -> PS4 TRANSITION TEXT — SLIDE 1]\nAfter the fall of Mother Brain and the destruction of Palma, the Great Collapse plunged Algol into ruin...",
+        "ja-JP": "[PS2 -> PS4 移行テキスト記入 — スライド1]\nマザーブレインの崩壊とパルマの消滅の後、大崩壊がアルゴルを荒廃へと導いた……"
+      }
+    },
+    {
+      "id": "ps2_to_ps4_02",
+      "effectIn": "slide_up_fade",
+      "effectOut": "fade_out",
+      "durationMs": 6500,
+      "typingSpeedMs": 30,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE TRANSIÇÃO PS2 -> PS4 — SLIDE 2]\nMais mil anos se passaram. Em uma Motavia árida, Alys e o jovem caçador Chaz partem para uma nova investigação.",
+        "en-US": "[FILL PS2 -> PS4 TRANSITION TEXT — SLIDE 2]\nAnother thousand years have passed. On an arid Motavia, Alys and young hunter Chaz set out on a new mission.",
+        "ja-JP": "[PS2 -> PS4 移行テキスト記入 — スライド2]\nさらに千年が過ぎた。荒れ果てたモタビアで、ライラと若きハンター・ルディの物語が始まる。"
+      }
+    }
+  ]
+}

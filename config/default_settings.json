@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "language": "pt-BR",
+  "graphicStyle": "original",
+  "filters": {
+    "scanlines": "off",
+    "sharpen": false
+  },
+  "display": {
+    "aspectRatio": "4:3",
+    "showMaps": true,
+    "fullscreenMapOpacity": 0.65,
+    "windowWidth": 1920,
+    "windowHeight": 1080
+  },
+  "gameplay": {
+    "xpMultiplier": 1.0,
+    "mesetaMultiplier": 1.0
+  },
+  "allowedValues": {
+    "languages": ["pt-BR", "en-US", "ja-JP"],
+    "graphicStyles": ["original", "ps1", "ps2", "ps4", "ps2_remake", "classic"],
+    "scanlines": ["off", "subtle", "classic", "strong"],
+    "aspectRatios": ["4:3", "16:9"],
+    "multipliers": [0.5, 1.0, 2.0, 4.0]
+  }
+}

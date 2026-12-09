@@ -1,0 +1,52 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Launch Algol Builder UI (http://127.0.0.1:4173)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/launcher/server.mjs",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug All Automated Tests",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--test", "tests/*.test.mjs"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug ROM Ingestion & SMD Deinterleave",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/rom_pipeline/cli.mjs",
+      "args": ["--roms-dir", "roms", "--out-dir", "build/rom_pipeline"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug Static Recompiler (Z80 & M68K)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/recomp/cli.mjs",
+      "args": [
+        "--manifest",
+        "build/rom_pipeline/rom_manifest.json",
+        "--out-dir",
+        "build/generated_recomp"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug Windows Packager (ROM-Free)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/packaging/package_windows.mjs",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    }
+  ]
+}

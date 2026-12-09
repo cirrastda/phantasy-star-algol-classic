@@ -1,0 +1,35 @@
+{
+  "id": "01_ps1_to_ps2",
+  "order": 1,
+  "fromGame": "ps1",
+  "toGame": "ps2",
+  "musicCue": "algol_millennium_bridge",
+  "background": "palma_orbit",
+  "skippable": true,
+  "slides": [
+    {
+      "id": "ps1_to_ps2_01",
+      "effectIn": "starfield_rise",
+      "effectOut": "crossfade",
+      "durationMs": 6500,
+      "typingSpeedMs": 32,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE TRANSIÇÃO PS1 -> PS2 — SLIDE 1]\nMil anos se passaram desde que Alis e seus companheiros derrotaram Lassic e Dark Falz...",
+        "en-US": "[FILL PS1 -> PS2 TRANSITION TEXT — SLIDE 1]\nOne thousand years have passed since Alis and her companions defeated Lassic and Dark Falz...",
+        "ja-JP": "[PS1 -> PS2 移行テキスト記入 — スライド1]\nアリサたちがラシークとダークファルスを打ち倒してから、千年の時が流れた……"
+      }
+    },
+    {
+      "id": "ps1_to_ps2_02",
+      "effectIn": "typewriter",
+      "effectOut": "dissolve_stars",
+      "durationMs": 6500,
+      "typingSpeedMs": 30,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE TRANSIÇÃO PS1 -> PS2 — SLIDE 2]\nSob a tutela de Mother Brain, Motavia floresceu — até que estranhos biomonstros começaram a surgir.",
+        "en-US": "[FILL PS1 -> PS2 TRANSITION TEXT — SLIDE 2]\nUnder Mother Brain's care, Motavia flourished — until strange biomonsters began to appear.",
+        "ja-JP": "[PS1 -> PS2 移行テキスト記入 — スライド2]\nマザーブレインの庇護のもとモタビアは繁栄したが、突如としてバイオモンスターが現れ始めた。"
+      }
+    }
+  ]
+}

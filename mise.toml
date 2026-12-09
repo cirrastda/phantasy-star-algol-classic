@@ -1,0 +1,49 @@
+# Phantasy Star Algol Classic — mise configuration & task runner
+# Docs: https://mise.jdx.dev/
+
+[tools]
+node = "22"
+
+[tasks.test]
+description = "Run all automated Node.js tests (ROM pipeline, Z80/M68K recomp, HUD, Golden-Frame, PS1 120-frame boot)"
+run = "npm test"
+
+[tasks."rom:ingest"]
+description = "Ingest, validate, and deinterleave (.smd -> .bin) user ROMs from roms/"
+run = "npm run rom:ingest"
+
+[tasks."recomp:all"]
+description = "Run Z80 (PS1) and Motorola 68000 (PS2/PS4) static recompiler CFG & C++20 codegen"
+depends = ["rom:ingest"]
+run = "npm run recomp:all"
+
+[tasks."runtime:headless"]
+description = "Execute deterministic headless boot frames for PS1, PS2, and PS4"
+depends = ["rom:ingest"]
+run = "npm run runtime:headless"
+
+[tasks.launcher]
+description = "Start the Algol Builder UI (ROM selection, GPU API, Rebuild) at http://127.0.0.1:4173"
+run = "npm run launcher"
+
+[tasks."package:windows"]
+description = "Stage a 100% ROM-free Windows distribution bundle with SHA-256 manifest"
+run = "npm run package:windows"
+
+[tasks.verify]
+description = "Run full verification gate (tests + ROM ingestion + static recompilation + ROM-free packaging)"
+run = "npm run verify:all && npm run package:windows"
+
+[tasks."cpp:configure"]
+description = "Configure native Windows x64 C++20 build (requires MSVC + CMake + Ninja)"
+run = "cmake --preset windows-x64-debug"
+
+[tasks."cpp:build"]
+description = "Build PhantasyStarAlgolClassic.exe and C++20 unit tests"
+depends = ["cpp:configure"]
+run = "cmake --build --preset windows-x64-debug"
+
+[tasks."cpp:test"]
+description = "Run native C++20 CTest suite (algol_core_tests)"
+depends = ["cpp:build"]
+run = "ctest --preset windows-x64-debug --output-on-failure"

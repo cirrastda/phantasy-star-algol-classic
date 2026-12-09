@@ -1,0 +1,23 @@
+{
+  "id": "03_epilogue_algol",
+  "order": 3,
+  "fromGame": "ps4",
+  "toGame": null,
+  "musicCue": "algol_eternal_light",
+  "background": "rykro_cosmos",
+  "skippable": true,
+  "slides": [
+    {
+      "id": "epilogue_01",
+      "effectIn": "fade_in",
+      "effectOut": "fade_out",
+      "durationMs": 7000,
+      "typingSpeedMs": 35,
+      "text": {
+        "pt-BR": "[PREENCHER TEXTO DE EPÍLOGO — SLIDE 1]\nA Profunda Escuridão foi selada para sempre. O ciclo milenar de Algol chegou ao fim — obrigado por jogar Phantasy Star Algol Classic.",
+        "en-US": "[FILL EPILOGUE TEXT — SLIDE 1]\nThe Profound Darkness has been vanquished forever. Algol's millennial cycle has ended — thank you for playing Phantasy Star Algol Classic.",
+        "ja-JP": "[エピローグテキスト記入 — スライド1]\n深遠なる闇は永遠に滅びた。アルゴルの千年の輪廻は終わりを告げた――プレイありがとう。"
+      }
+    }
+  ]
+}

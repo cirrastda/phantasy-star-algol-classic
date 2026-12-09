@@ -1,0 +1,19 @@
+{
+  "gameId": "ps1",
+  "language": "en-US",
+  "fontProfile": "latin_extended_8x8",
+  "strings": {
+    "0x0001": "Alis",
+    "0x0002": "Myau",
+    "0x0003": "Odin",
+    "0x0004": "Noah",
+    "0x0010": "Palma",
+    "0x0011": "Motavia",
+    "0x0012": "Dezoris",
+    "0x0020": "Attack",
+    "0x0021": "Magic",
+    "0x0022": "Item",
+    "0x0023": "Run",
+    "0x0030": "Victory! Experience and Meseta gained."
+  }
+}
