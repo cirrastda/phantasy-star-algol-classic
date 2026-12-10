@@ -14,6 +14,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  main-owner-guardrail:
+    name: Guardrail — Owner Only on main (@cirrastda)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce repository owner on main push/merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          ALLOWED_ACTOR="cirrastda"
+          if [ "${{ github.actor }}" != "$ALLOWED_ACTOR" ]; then
+            echo "::error::Unauthorized actor '${{ github.actor }}' pushed/merged to main. Only '@${ALLOWED_ACTOR}' is allowed."
+            exit 1
+          fi
+          echo "OK: Push/merge to main authorized for @${ALLOWED_ACTOR}."
+
   rom-legal-guardrail:
     name: Guardrail — Zero Copyrighted ROMs / Assets
     runs-on: ubuntu-latest

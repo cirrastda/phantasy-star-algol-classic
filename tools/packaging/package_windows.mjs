@@ -35,8 +35,10 @@ export function stageWindowsPackage({
   fs.mkdirSync(outDir, { recursive: true });
 
   const shippedFiles = [];
-  for (const folder of ['config', 'transitions', 'locales', 'shaders']) {
-    copyDirClean(path.join(rootDir, folder), path.join(outDir, folder), shippedFiles, outDir);
+  for (const folder of ['config', 'transitions', 'locales', 'shaders', 'assets']) {
+    if (fs.existsSync(path.join(rootDir, folder))) {
+      copyDirClean(path.join(rootDir, folder), path.join(outDir, folder), shippedFiles, outDir);
+    }
   }
 
   // Create empty user roms/ placeholder directory with instructions (zero copyrighted bytes)

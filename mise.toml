@@ -35,15 +35,21 @@ description = "Run full verification gate (tests + ROM ingestion + static recomp
 run = "npm run verify:all && npm run package:windows"
 
 [tasks."cpp:configure"]
-description = "Configure native Windows x64 C++20 build (requires MSVC + CMake + Ninja)"
-run = "cmake --preset windows-x64-debug"
+description = "Configure native Windows x64 C++20 build (auto-loads MSVC environment)"
+run = "powershell -ExecutionPolicy Bypass -File tools/scripts/run_with_msvc.ps1 -Action configure"
 
 [tasks."cpp:build"]
-description = "Build PhantasyStarAlgolClassic.exe and C++20 unit tests"
-depends = ["cpp:configure"]
-run = "cmake --build --preset windows-x64-debug"
+description = "Build PhantasyStarAlgolClassic.exe and C++20 unit tests (auto-loads MSVC)"
+run = "powershell -ExecutionPolicy Bypass -File tools/scripts/run_with_msvc.ps1 -Action build"
 
 [tasks."cpp:test"]
-description = "Run native C++20 CTest suite (algol_core_tests)"
-depends = ["cpp:build"]
-run = "ctest --preset windows-x64-debug --output-on-failure"
+description = "Build and run native C++20 CTest suite (algol_core_tests + headless smoke)"
+run = "powershell -ExecutionPolicy Bypass -File tools/scripts/run_with_msvc.ps1 -Action test"
+
+[tasks."cpp:run"]
+description = "Build, test, and launch PhantasyStarAlgolClassic.exe native Windows window"
+run = "powershell -ExecutionPolicy Bypass -File tools/scripts/run_with_msvc.ps1 -Action all"
+
+[tasks."qa:validate"]
+description = "Run QA Validator against all baselines and generate build/qa/latest_report.md"
+run = "node tools/qa/run_qa_validator.mjs"

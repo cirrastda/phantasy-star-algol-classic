@@ -2,10 +2,35 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "Launch PhantasyStarAlgolClassic.exe (C++20 Native Window)",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/tools/scripts/run_with_msvc.ps1", "-Action", "all"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
       "name": "Launch Algol Builder UI (http://127.0.0.1:4173)",
       "type": "node",
       "request": "launch",
       "program": "${workspaceFolder}/tools/launcher/server.mjs",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug Phantasy Star I (120-Frame Z80 + Mode 4 Boot)",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--test", "tests/ps1_full_boot.test.mjs"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug Headless Trilogy Boot (PS1 + PS2 + PS4)",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--test", "tests/runtime_phase2.test.mjs"],
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal"
     },

@@ -28,7 +28,10 @@ Automated testing is **mandatory and non-negotiable** in this project. No featur
    - Verification of transition effect types, slide ordering, and non-empty localized keys.
 
 5. **Stage 5 — Native C++20 Runtime & Headless Execution (`tests/cpp/` via CTest)**
-   - Unit tests for C++ settings, multiplier math, HUD layout calculator, Z80/M68K CPU context ops, and headless frame-stepping golden tests once the native build is compiled.
+   - Unit tests for C++ settings, multiplier math, HUD layout calculator, Z80/M68K CPU context ops, 60-FPS enforcement across all 7 styles, and `342×192` / `684×384` widescreen.
+6. **Stage 6 — QA Validator Baseline Audit (`qa:validate`)**
+   - Run `node tools/qa/run_qa_validator.mjs` (`PhantasyStarAlgolClassic.exe --qa-audit` + `ctest` + `npm test`) against `.agents/skills/qa-validator/BASELINES.md` and present the report for user approval.
 
-## Verification Gate
-Before finishing any task, agents MUST run `npm test` (and `ctest` when C++ sources are built) and report exact pass/fail counts.
+## Documentation Sync & Verification Gate
+- **Mandatory Documentation Sync**: Every feature, bugfix, or UX/baseline change MUST also update the corresponding agentic rules (`.agents/rules/`), QA baselines (`.agents/skills/qa-validator/BASELINES.md`), `AGENTS.md`, and `docs/` in the same task so past regressions never repeat.
+- Before finishing any task, agents MUST run `npm test` (and `ctest` when C++ sources are built) and report exact pass/fail counts.

@@ -40,11 +40,34 @@ O segredo visual de jogos como **Sea of Stars** não é "borrar" ou suavizar a p
 
 ---
 
-## 3. Filtros Visuais Independentes
+## 3. Filtros Visuais Independentes, Performance (60 FPS) & Som
 
-Além do Estilo Gráfico, o usuário pode ligar ou desligar independentemente dois filtros de pós-processamento:
+Além do Estilo Gráfico, o usuário pode configurar independentemente:
 
-1. **Scanlines (`shaders/scanlines.frag`)**
-   - Simulação de linhas de varredura CRT com intensidade configurável (`off`, `subtle`, `classic`, `strong`) e compensação de brilho para não escurecer excessivamente a imagem.
-2. **Sharpen (`shaders/sharpen.frag`)**
-   - Nitidez adaptativa de bordas inspirada em **AMD FidelityFX CAS (Contrast Adaptive Sharpening)** ajustada para pixel art, realçando micro-detalhes e contornos de sprites sem criar halos artificiais.
+1. **Scanlines (`shaders/scanlines.frag` & `StylePipeline`)**
+   - Simulação de linhas de varredura CRT com intensidade configurável (`off`, `subtle`, `classic`, `strong`) via multiplicação inteira rápida.
+2. **Sharpen (`shaders/sharpen.frag` & `StylePipeline`)**
+   - Nitidez adaptativa de bordas por filtro 4-vizinhos inteiro sem alocações por frame.
+3. **Orçamento de 60 FPS no Pipeline CPU (`src/graphics/style_pipeline.hpp`)**
+   - Todos os 6 estilos devem rodar em aritmética inteira/fixed-point com buffers `thread_local` reutilizados (sem `pow`/`sqrt`/`round` por pixel), garantindo **60 FPS travados** mesmo com filtros ativos.
+4. **Modo de Som (`SoundMode` no menu de Opções)**
+   - **`Original do Jogo`** (`Original`): comportamento nativo de áudio da ROM/região.
+   - **`Sempre PSG (SN76489)`** (`AlwaysPsg`): força áudio PSG clássico.
+   - **`Sempre FM (YM2413 / YM2612)`** (`AlwaysFm`): habilita síntese FM sempre que suportado.
+
+---
+
+## 4. Substituição de Tiles & Sprites em Tempo Real (`ALTX` + Cache Dinâmico de VRAM)
+
+Para que a troca de Estilo Gráfico (`PS2`, `PS4`, `Generation:1`, `Generation:2`, `Classic`) transforme **não apenas paleta e iluminação, mas também os tiles e sprites (`16×16` em `2×`)** em todo o jogo mantendo o modo **Original** e **PS1** intactos:
+
+1. **Formato Binário `tiles.bin` (`ALTX` v1)** (`src/graphics/style_pack.hpp` & `tools/rom_pipeline/style_pack_extractor.mjs`):
+   - Cabeçalho (12 bytes): `"ALTX"`, `version = 1`, `count` (`uint32 LE`).
+   - Registros ordenados por `patternHash` (FNV-1a 64-bit dos bytes originais do tile na VRAM):
+     - `flags & 0x04` habilita **indexação dinâmica por CRAM viva** (`r = ci 0..15`, `g = 128 + shadeDelta`, `b = 128 + warmCool`, `a = 0/255`), preservando `fade-to-black`, paletas BG 0/1 (`entry & 0x0800`) e transparência de sprite.
+   - Gerado localmente em `build/style_packs/<style>/tiles.bin` (sem commitar bytes de ROM no repositório).
+2. **Cache Dinâmico de VRAM para 100% do Jogo** (`SmsMode4Renderer::applyTileAssetOverrides` em `src/graphics/sms_vdp_renderer.hpp`):
+   - Em tempo real, quando o estilo ativo não for `Original` nem `PS1`, o renderizador consulta o `tiles.bin` pré-gerado por `patternHash`.
+   - Para qualquer tile novo que entrar na VRAM (ex.: **Motavia, Dezoris, dungeons 3D, interiores, chefes ou fan-translations**), `synthesizeDynamicTile16` gera a versão `16×16` (EPX `2×` + micro-sombreamento do estilo ativo) uma única vez e armazena no cache por `(estilo, hash)`.
+   - Tiles de fonte/HUD (`t < 96`) são preservados nítidos sem sobrescrita.
+   - **Requisito obrigatório para PS2 e PS4 (Mega Drive)**: ao implementar o VDP YM7101 (`PS2`/`PS4`), seguir exatamente o mesmo padrão (`ALTX` por `patternHash` 32-byte 4bpp + `applyTileAssetOverrides` com suporte a paletas CRAM 0..3 e cache dinâmico de VRAM em C++).

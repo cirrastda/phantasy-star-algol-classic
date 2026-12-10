@@ -1,18 +1,26 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
+#include "core/settings.hpp"
 
 namespace algol::audio {
 
 // Texas Instruments SN76489 PSG (Master System & Mega Drive)
 class Sn76489Psg {
 public:
-    std::array<uint16_t, 4> toneRegs{};
-    std::array<uint8_t, 4> attenuation{0x0F, 0x0F, 0x0F, 0x0F}; // 0x0F = silence
+    std::array<uint16_t, 4> toneRegs{ 1, 1, 1, 0 };
+    std::array<uint8_t, 4> attenuation{ 0x0F, 0x0F, 0x0F, 0x0F }; // 0x0F = silence
     uint8_t latchedChannel = 0;
     bool latchedVolume = false;
     uint64_t writeCount = 0;
+
+    // Synthesis state
+    std::array<double, 4> phase{};
+    std::array<int8_t, 4> polarity{ 1, 1, 1, 1 };
+    uint16_t lfsr = 0x8000u;
 
     void write(uint8_t data) noexcept {
         writeCount++;
@@ -21,16 +29,74 @@ public:
             latchedVolume = (data & 0x10u) != 0;
             if (latchedVolume) {
                 attenuation[latchedChannel] = static_cast<uint8_t>(data & 0x0Fu);
+            } else if (latchedChannel == 3u) {
+                toneRegs[3] = static_cast<uint16_t>(data & 0x07u);
+                lfsr = 0x8000u;
             } else {
                 toneRegs[latchedChannel] = static_cast<uint16_t>((toneRegs[latchedChannel] & 0x03F0u) | (data & 0x0Fu));
             }
         } else {
             if (latchedVolume) {
                 attenuation[latchedChannel] = static_cast<uint8_t>(data & 0x0Fu);
+            } else if (latchedChannel == 3u) {
+                toneRegs[3] = static_cast<uint16_t>(data & 0x07u);
+                lfsr = 0x8000u;
             } else {
                 toneRegs[latchedChannel] = static_cast<uint16_t>((toneRegs[latchedChannel] & 0x000Fu) | ((data & 0x3Fu) << 4));
             }
         }
+    }
+
+    int32_t stepSample(uint32_t sampleRate) noexcept {
+        // 2 dB per attenuation step (0..14), 15 = silence
+        static constexpr int32_t kVolTable[16] = {
+            3276, 2602, 2067, 1642, 1304, 1036, 823, 654,
+            519, 412, 327, 260, 206, 164, 130, 0
+        };
+        constexpr double kClock = 3579545.0;
+        int32_t sum = 0;
+
+        for (int ch = 0; ch < 3; ++ch) {
+            const uint8_t att = attenuation[ch] & 0x0Fu;
+            if (att >= 15u) continue;
+            const uint16_t reg = toneRegs[ch] & 0x03FFu;
+            if (reg <= 1u) {
+                sum += kVolTable[att];
+                continue;
+            }
+            const double halfPeriodSamples = (static_cast<double>(sampleRate) * 16.0 * reg) / kClock;
+            phase[ch] += 1.0;
+            if (phase[ch] >= halfPeriodSamples) {
+                phase[ch] -= halfPeriodSamples;
+                polarity[ch] = static_cast<int8_t>(-polarity[ch]);
+            }
+            sum += polarity[ch] * kVolTable[att];
+        }
+
+        const uint8_t noiseAtt = attenuation[3] & 0x0Fu;
+        if (noiseAtt < 15u) {
+            const uint8_t nf = static_cast<uint8_t>(toneRegs[3] & 0x03u);
+            const bool white = (toneRegs[3] & 0x04u) != 0;
+            double shiftPeriod = 16.0;
+            if (nf == 0u) shiftPeriod = (sampleRate * 512.0) / kClock;
+            else if (nf == 1u) shiftPeriod = (sampleRate * 1024.0) / kClock;
+            else if (nf == 2u) shiftPeriod = (sampleRate * 2048.0) / kClock;
+            else {
+                const uint16_t r2 = std::max<uint16_t>(1u, toneRegs[2] & 0x03FFu);
+                shiftPeriod = (sampleRate * 16.0 * r2) / kClock;
+            }
+            phase[3] += 1.0;
+            if (phase[3] >= std::max(1.0, shiftPeriod)) {
+                phase[3] -= std::max(1.0, shiftPeriod);
+                const uint16_t bit0 = lfsr & 1u;
+                const uint16_t tapped = white ? (((lfsr & 1u) ^ ((lfsr >> 3) & 1u)) & 1u) : bit0;
+                lfsr = static_cast<uint16_t>((lfsr >> 1) | (tapped << 15));
+                polarity[3] = (lfsr & 1u) ? 1 : -1;
+            }
+            sum += polarity[3] * (kVolTable[noiseAtt] / 2);
+        }
+
+        return sum;
     }
 };
 
@@ -41,11 +107,39 @@ public:
     uint8_t addressLatch = 0;
     std::array<uint8_t, 64> regs{};
     uint64_t writeCount = 0;
+    std::array<double, 9> phases{};
 
     void writeAddress(uint8_t addr) noexcept { addressLatch = static_cast<uint8_t>(addr & 0x3Fu); }
     void writeData(uint8_t data) noexcept {
         regs[addressLatch] = data;
         writeCount++;
+    }
+
+    int32_t stepSample(uint32_t sampleRate) noexcept {
+        if (!enabled || writeCount == 0) return 0;
+        constexpr double kTwoPi = 6.283185307179586;
+        int32_t sum = 0;
+        for (int ch = 0; ch < 9; ++ch) {
+            const uint8_t hi = regs[0x20 + ch];
+            if ((hi & 0x10u) == 0u) continue; // Key-off
+            const uint8_t lo = regs[0x10 + ch];
+            const uint16_t fnum = static_cast<uint16_t>(lo | ((hi & 0x01u) << 8));
+            const uint8_t block = static_cast<uint8_t>((hi >> 1) & 0x07u);
+            const uint8_t vol = static_cast<uint8_t>(regs[0x30 + ch] & 0x0Fu);
+            if (vol >= 15u || fnum == 0u) continue;
+
+            // OPLL frequency = fnum * 49716 * 2^(block - 19)
+            const double freq = static_cast<double>(fnum) * 49716.0 * std::ldexp(1.0, static_cast<int>(block) - 19);
+            phases[ch] += (kTwoPi * freq) / static_cast<double>(sampleRate);
+            if (phases[ch] >= kTwoPi) phases[ch] -= kTwoPi;
+
+            // 2-operator FM voice approximation
+            const double mod = 0.85 * std::sin(phases[ch] * 2.0);
+            const double car = std::sin(phases[ch] + mod);
+            const double amp = 2200.0 * (15.0 - vol) / 15.0;
+            sum += static_cast<int32_t>(car * amp);
+        }
+        return sum;
     }
 };
 
@@ -73,24 +167,25 @@ struct AudioEngine {
     Sn76489Psg psg{};
     Ym2413Fm ym2413{};
     Ym2612Fm ym2612{};
-    float masterVolume = 1.0f;
+    algol::core::SoundMode soundMode = algol::core::SoundMode::Original;
+    float masterVolume = 0.85f;
 
-    // Generates 1 frame (800 stereo samples @ 48kHz / 60fps) of deterministic PCM output
-    void mixFrame(std::vector<int16_t>& stereoOut) const {
+    // Generates 1 frame (800 stereo samples @ 48kHz / 60fps) of real synthesized PCM output
+    void mixFrame(std::vector<int16_t>& stereoOut) {
         constexpr size_t kSamplesPerFrame = kSampleRate / 60u;
-        stereoOut.assign(kSamplesPerFrame * 2u, 0);
-        // Subtle deterministic tone activity indicator when PSG channels are unmuted
-        int32_t activeChannels = 0;
-        for (uint8_t att : psg.attenuation) {
-            if (att < 0x0Fu) activeChannels++;
-        }
-        if (activeChannels > 0) {
-            const int16_t amp = static_cast<int16_t>(activeChannels * 512 * masterVolume);
-            for (size_t i = 0; i < kSamplesPerFrame; ++i) {
-                const int16_t s = ((i / 16u) % 2u == 0u) ? amp : static_cast<int16_t>(-amp);
-                stereoOut[i * 2u] = s;
-                stereoOut[i * 2u + 1u] = s;
-            }
+        stereoOut.resize(kSamplesPerFrame * 2u);
+
+        const bool allowPsg = (soundMode != algol::core::SoundMode::AlwaysFm) || !ym2413.enabled || ym2413.writeCount == 0;
+        const bool allowFm  = (soundMode != algol::core::SoundMode::AlwaysPsg) && ym2413.enabled;
+
+        for (size_t i = 0; i < kSamplesPerFrame; ++i) {
+            int32_t sample = 0;
+            if (allowPsg) sample += psg.stepSample(kSampleRate);
+            if (allowFm)  sample += ym2413.stepSample(kSampleRate);
+            sample = static_cast<int32_t>(sample * masterVolume);
+            const int16_t clamped = static_cast<int16_t>(std::clamp(sample, -32767, 32767));
+            stereoOut[i * 2u] = clamped;
+            stereoOut[i * 2u + 1u] = clamped;
         }
     }
 };

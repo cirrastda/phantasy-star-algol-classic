@@ -55,10 +55,24 @@
       "problemMatcher": []
     },
     {
-      "label": "Algol C++20: Configure, Build & CTest (Windows MSVC)",
+      "label": "Algol C++20: Configure, Build & CTest (Auto-MSVC)",
       "type": "shell",
-      "command": "cmake --preset windows-x64-debug; if ($LASTEXITCODE -eq 0) { cmake --build --preset windows-x64-debug }; if ($LASTEXITCODE -eq 0) { ctest --preset windows-x64-debug --output-on-failure }",
+      "command": "powershell -ExecutionPolicy Bypass -File tools/scripts/run_with_msvc.ps1 -Action test",
       "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Algol C++20: Build & Launch Native Window (.exe)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File tools/scripts/run_with_msvc.ps1 -Action all",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Algol QA: Run Validator & Generate Report",
+      "type": "shell",
+      "command": "node tools/qa/run_qa_validator.mjs",
+      "group": "test",
       "problemMatcher": []
     }
   ]

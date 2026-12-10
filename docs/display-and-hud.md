@@ -27,10 +27,12 @@ Diferente de emuladores comuns que apenas centralizam a imagem com barras pretas
 ```
 
 - **Painel Superior Direito — Status do Grupo (Sempre visível em 4:3)**:
-  - Retrato/ícone, Nome, Nível, barra e valores numéricos de **HP atual / HP máximo**, **MP/TP atual / MP/TP máximo**, e ícones de **Status** (Veneno, Paralisia, Morto, Buffs).
+  - Cartões em estilo RPG moderno azul-cósmico com borda dourada/ciano e tipografia anti-aliased: **retrato do personagem** (`assets/portrait_*.jpg`), Nome, **`Level X`** explícito, barras gradientes e valores numéricos de **HP atual / HP máximo**, **MP/TP atual / MP/TP máximo**, e badge de **MESETA**.
   - Lido diretamente da RAM do jogo recompilado via hooks de memória (`PartyStatusSnapshot`), sem atraso de frame.
-- **Painel Inferior Direito — Automap (Quando `Exibir Mapas = Sim`)**:
-  - Exibe o mapa em tempo real da dungeon (incluindo as dungeons 3D em primeira pessoa de PS1, marcando paredes, escadas, baús abertos/fechados, portas secretas e seta de direção) ou mapa da região/planeta atual.
+- **Painel Inferior Direito — Mapa Contextual & Automap (Quando `Exibir Mapas = Sim`)**:
+  - **Em Dungeon 3D**: alterna automaticamente para o **Automap 16×16** em tempo real (`DUNGEON • B<n>F`), detectando tanto o estado de entrada quanto o loop ativo (`0x0A` / `0x0B` / `0xC316 == 0x0B`), marcando paredes, portas, escadas, baús e seta direcional.
+  - **Em Cidade**: utiliza as coordenadas salvas de Overworld (`0xC313`/`0xC311`) para localização no planeta e exibe o mapa local da cidade com zoom a partir da RAM (`0xCC00..0xCFFF`).
+  - **No Overworld**: exibe o terreno real ao vivo (`0xCC00..0xCFFF`: oceanos, rios, planícies, florestas, desertos, neve, montanhas e estradas) com zoom `±16` tiles ao redor do jogador e marcadores das cidades/cavernas próximas.
   - Se `Exibir Mapas = Não`, a área inferior exibe apenas a moldura temática de Algol / resumo de objetivo e planeta atual.
 
 ---

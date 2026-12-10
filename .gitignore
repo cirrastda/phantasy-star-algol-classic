@@ -6,6 +6,8 @@ roms/
 *.bin
 *.gsv
 *.srm
+saves/
+*.algl
 
 # Build outputs and generated recompilation artifacts
 build/

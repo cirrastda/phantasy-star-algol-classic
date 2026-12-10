@@ -1,0 +1,4 @@
+# Only the repository owner (@cirrastda) is Code Owner for all paths.
+# Combined with "Require review from Code Owners" in GitHub Branch Protection / Rulesets,
+# no Pull Request can be merged into main without @cirrastda's approval.
+* @cirrastda

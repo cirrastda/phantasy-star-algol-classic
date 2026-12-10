@@ -20,8 +20,9 @@ enum class GraphicStyle {
     PS1,        // Master System 8-bit
     PS2,        // Early Mega Drive 16-bit
     PS4,        // Late Mega Drive 16-bit
+    PS1Remake,  // Sega Ages 2500 Generation:1 inspired
     PS2Remake,  // Sega Ages 2500 Generation:2 inspired
-    Classic     // Modern HD-2D / Sea of Stars inspired pixel-locked lighting
+    Classic     // Modern HD-2D pixel-locked lighting
 };
 
 enum class ScanlinePreset {
@@ -42,6 +43,12 @@ enum class Language {
     JaJP
 };
 
+enum class SoundMode {
+    Original,   // Default: native audio per game/ROM
+    AlwaysPsg,  // Force SN76489 PSG
+    AlwaysFm    // Force YM2413 / FM synthesis
+};
+
 struct UserSettings {
     Language language = Language::PtBR;
     GraphicStyle graphicStyle = GraphicStyle::Original;
@@ -52,6 +59,8 @@ struct UserSettings {
     float fullscreenMapOpacity = 0.65f;
     double xpMultiplier = 1.0;      // Allowed: 0.5, 1.0, 2.0, 4.0
     double mesetaMultiplier = 1.0;  // Allowed: 0.5, 1.0, 2.0, 4.0
+    SoundMode soundMode = SoundMode::Original;
+    bool autosaveEnabled = true;
 };
 
 // Applies XP or Meseta multiplier with deterministic rounding and minimum-1 floor when base > 0.

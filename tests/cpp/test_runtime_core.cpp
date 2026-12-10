@@ -1,4 +1,5 @@
 #include <cassert>
+#include <chrono>
 #include <iostream>
 #include "core/settings.hpp"
 #include "core/classic_mode.hpp"
@@ -14,12 +15,18 @@
 #include "graphics/style_pipeline.hpp"
 #include "ui/transition_player.hpp"
 #include "ui/main_menu.hpp"
+#include "ui/in_game_menu.hpp"
+#include "recomp_runtime/sms_machine.hpp"
+#include "hooks/ps1_ram_map.hpp"
 #include "hooks/game_ram_hooks.hpp"
 #include "hud/hud_renderer.hpp"
 #include "i18n/translation_overlay.hpp"
 #include "graphics/style_pipeline.hpp"
 #include "ui/transition_player.hpp"
 #include "ui/main_menu.hpp"
+#include "ui/in_game_menu.hpp"
+#include "recomp_runtime/sms_machine.hpp"
+#include "hooks/ps1_ram_map.hpp"
 
 int main() {
     using namespace algol::core;
@@ -121,7 +128,7 @@ int main() {
     assert(tracker.exploredCount() == 2u);
 
     algol::hooks::PartyStatusSnapshot party{};
-    party.members.push_back({"Alis", 14, 112, 120, 38, 45, algol::hooks::StatusAilment::Ok, true});
+    party.members.push_back({"Alis", 14, 112, 120, 38, 45, 500u, algol::hooks::StatusAilment::Ok, true});
     const auto draw43 = algol::hud::SegaAgesHudRenderer::buildFrame(
         1920, 1080, s3, party, tracker.snapshot("Palma", "Medusa Tower", 2, true, 0)
     );
@@ -155,6 +162,225 @@ int main() {
     const auto menuPartial = algol::ui::MainMenuController::buildItems({ true, false, false });
     assert(!menuPartial[0].enabled && menuPartial[1].enabled && !menuPartial[2].enabled);
 
-    std::cout << "[C++ Tests] All Algol Phases 0-5 tests passed!\n";
+    // 10. Phase 6.1 C++20 SmsMachine (Z80 + Mode 4 VDP) test
+    std::vector<uint8_t> synthSms(32768, 0);
+    synthSms[0] = 0x3Eu; synthSms[1] = 0x55u; // LD A, 0x55
+    synthSms[2] = 0x32u; synthSms[3] = 0x00u; synthSms[4] = 0xC0u; // LD (0xC000), A
+    synthSms[5] = 0x76u; // HALT
+    algol::runtime::SmsMachine sms{};
+    sms.loadRom(synthSms);
+    algol::graphics::VdpFrameLayers smsLayers{};
+    sms.runFrame(smsLayers);
+    assert(sms.halted && sms.ram[0] == 0x55u && smsLayers.width == 256u && smsLayers.height == 192u);
+
+    // 11. SMS Mode 4 VDP Background Priority (0x1000) draws text box in front of sprites
+    algol::graphics::SmsVdp prioVdp{};
+    prioVdp.regs[1] = 0x40u; // Display ON
+    prioVdp.regs[2] = 0x0Eu; // Name table at 0x3800
+    prioVdp.regs[5] = 0x7Eu; // SAT at 0x3F00
+    prioVdp.cram[1] = 0x03u; // BG color 1 = bright red
+    prioVdp.cram[17] = 0x30u; // Sprite color 1 = bright blue
+    // Tile 1, row 0, plane 0 = 0xFF (all color 1)
+    prioVdp.vram[1u * 32u] = 0xFFu;
+    // Name table (0,0) -> tile 1 with priority bit 0x1000
+    prioVdp.vram[0x3800u] = 0x01u;
+    prioVdp.vram[0x3801u] = 0x10u;
+    // Sprite 0 at y=0 (sy=0xFF), x=0, tile 1
+    prioVdp.vram[0x3F00u] = 0xFFu;
+    prioVdp.vram[0x3F01u] = 0xD0u;
+    prioVdp.vram[0x3F80u] = 0x00u;
+    prioVdp.vram[0x3F81u] = 0x01u;
+    algol::graphics::VdpFrameLayers prioLayers{};
+    algol::graphics::SmsMode4Renderer::render(prioVdp, prioLayers);
+    // Pixel (0,0) must be BG red (255,0,0), NOT sprite blue (0,0,255)
+    assert(prioLayers.composited[0].r == 255u && prioLayers.composited[0].b == 0u);
+
+    // 12. In-Game Menu & Options coverage (including Sound Mode & Autosave)
+    algol::ui::InGameMenuSystem menuSys{};
+    const auto optRows = menuSys.buildOptionRows(s4, true);
+    assert(optRows.size() == 12u); // 10 options + Resume + Return to Main Menu
+    assert(s4.soundMode == SoundMode::Original);
+    menuSys.cycleOption(s4, 7, +1);
+    assert(s4.soundMode == SoundMode::AlwaysPsg);
+    menuSys.cycleOption(s4, 7, +1);
+    assert(s4.soundMode == SoundMode::AlwaysFm);
+    menuSys.cycleOption(s4, 7, +1);
+    assert(s4.soundMode == SoundMode::Original);
+    assert(s4.autosaveEnabled);
+    menuSys.cycleOption(s4, 8, +1);
+    assert(!s4.autosaveEnabled);
+    menuSys.cycleOption(s4, 8, +1);
+    assert(s4.autosaveEnabled);
+
+    sms.applySoundMode(SoundMode::AlwaysFm);
+    assert(sms.ioRead(0xF2u) == 0x01u);
+    sms.applySoundMode(SoundMode::AlwaysPsg);
+    assert(sms.ioRead(0xF2u) == 0xFFu);
+
+    // 13. PS1 ROM-verified Dungeon RAM Automap (0xC202 == 0x0A, 0xC30C YX, 0xC30A Facing, 0xCB00 16x16)
+    std::array<uint8_t, 8192> ps1Ram{};
+    ps1Ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] = 0x0Au; // Dungeon active
+    ps1Ram[algol::hooks::ps1::addr::kDungeonPosYX & 0x1FFFu] = 0x35u; // Y=3, X=5
+    ps1Ram[algol::hooks::ps1::addr::kDungeonFacing & 0x1FFFu] = 0x01u; // East
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 0u) & 0x1FFFu] = 0x01u; // Wall at (0,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 1u) & 0x1FFFu] = 0x02u; // Door at (1,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 2u) & 0x1FFFu] = 0x06u; // Trap at (2,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 3u) & 0x1FFFu] = 0x07u; // SecretDoor at (3,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 4u) & 0x1FFFu] = 0x0Au; // Chest at (4,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 5u) & 0x1FFFu] = 0x0Bu; // NPC at (5,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 6u) & 0x1FFFu] = 0x0Cu; // Boss at (6,0)
+    ps1Ram[(algol::hooks::ps1::addr::kDungeonMapBuffer + 3u * 16u + 5u) & 0x1FFFu] = 0x00u; // Open floor at (5,3)
+    algol::hooks::AutomapTracker ps1Map(16, 16);
+    algol::hooks::ps1::updateAutomapFromSmsRam(ps1Ram, ps1Map);
+    const auto ps1MapSnap = ps1Map.snapshot("Palma", "Dungeon", 1, true, 1);
+    assert(ps1MapSnap.playerX == 5u && ps1MapSnap.playerY == 3u && ps1MapSnap.isDungeon);
+    assert(ps1MapSnap.cells[0] == algol::hooks::MapCellKind::Wall);
+    assert(ps1MapSnap.cells[1] == algol::hooks::MapCellKind::Door);
+    assert(ps1MapSnap.cells[2] == algol::hooks::MapCellKind::Trap);
+    assert(ps1MapSnap.cells[3] == algol::hooks::MapCellKind::SecretDoor);
+    assert(ps1MapSnap.cells[4] == algol::hooks::MapCellKind::ChestClosed);
+    assert(ps1MapSnap.cells[5] == algol::hooks::MapCellKind::Npc);
+    assert(ps1MapSnap.cells[6] == algol::hooks::MapCellKind::Boss);
+    assert(ps1MapSnap.cells[3u * 16u + 5u] == algol::hooks::MapCellKind::Floor);
+
+    // 14. PS1 Overworld / Town / Dungeon (0x0A & 0x0B) detection & terrain sampling
+    ps1Ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] = 0x0Bu; // Active 3D dungeon loop
+    assert(algol::hooks::ps1::isDungeonActive(ps1Ram));
+
+    ps1Ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] = 0x08u; // 2D map loop in Camineet
+    ps1Ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu] = 0x04u; // Camineet mapId
+    // Local town scroll shouldn't overwrite Camineet's overworld position (82, 44)
+    ps1Ram[algol::hooks::ps1::addr::kOverworldScrollX & 0x1FFFu] = 0x10u;
+    ps1Ram[(algol::hooks::ps1::addr::kOverworldScrollX + 1u) & 0x1FFFu] = 0x06u;
+    assert(algol::hooks::ps1::isTownActive(ps1Ram));
+    assert(algol::hooks::ps1::planetForMapId(0x04u) == 0u);
+    assert(algol::hooks::ps1::townName(0x04u) == "Camineet");
+
+    algol::hooks::ps1::updateAutomapFromSmsRam(ps1Ram, ps1Map);
+    const auto townSnap = ps1Map.snapshot("Palma", "Camineet", 1, false, 0, algol::hooks::ps1::landmarksForPlanet(0), true);
+    assert(!townSnap.isDungeon && townSnap.isTown && townSnap.overworldX == 82u && townSnap.overworldY == 44u);
+    assert(townSnap.terrainWidth == 21u && townSnap.terrainHeight == 17u && townSnap.terrainCells.size() == 357u);
+
+    ps1Ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] = 0x08u; // Overworld
+    ps1Ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu] = 0x00u; // Palma Overworld mapId
+    ps1Ram[algol::hooks::ps1::addr::kOverworldScrollX & 0x1FFFu] = 0xD0u;
+    ps1Ram[(algol::hooks::ps1::addr::kOverworldScrollX + 1u) & 0x1FFFu] = 0x04u; // 85
+    ps1Ram[algol::hooks::ps1::addr::kOverworldScrollY & 0x1FFFu] = 0x30u;
+    ps1Ram[(algol::hooks::ps1::addr::kOverworldScrollY + 1u) & 0x1FFFu] = 0x03u; // 45
+    algol::hooks::ps1::updateAutomapFromSmsRam(ps1Ram, ps1Map);
+    const auto owSnap = ps1Map.snapshot("Palma", "Overworld", 1, false, 0, algol::hooks::ps1::landmarksForPlanet(0), false);
+    assert(!owSnap.isDungeon && !owSnap.isTown && owSnap.overworldX == 85u && owSnap.overworldY == 45u);
+    assert(!owSnap.landmarks.empty());
+    assert(!algol::hooks::ps1::landmarksForPlanet(1).empty());
+    assert(!algol::hooks::ps1::landmarksForPlanet(2).empty());
+
+    // Edge-wrap check for Y=5 (0x07B0)
+    ps1Ram[algol::hooks::ps1::addr::kOverworldScrollY & 0x1FFFu] = 0xB0u;
+    ps1Ram[(algol::hooks::ps1::addr::kOverworldScrollY + 1u) & 0x1FFFu] = 0x07u;
+    uint8_t wrapX = 0, wrapY = 0;
+    algol::hooks::ps1::readOverworldTilePos(ps1Ram, wrapX, wrapY);
+    assert(wrapX == 85u && wrapY == 5u);
+
+    // 15. Mandatory 60-FPS CPU performance check across ALL 6 Graphic Styles + SmsMachine::runFrame
+    algol::graphics::VdpFrameLayers perfLayers{};
+    perfLayers.resize(256, 192);
+    for (size_t i = 0; i < perfLayers.composited.size(); ++i) {
+        const algol::graphics::Rgba8 c{ static_cast<uint8_t>(i & 255), static_cast<uint8_t>((i * 3) & 255), 170, 255 };
+        perfLayers.composited[i] = c;
+        perfLayers.planeA[i] = c;
+    }
+    const GraphicStyle allStyles[7] = {
+        GraphicStyle::Original, GraphicStyle::PS1, GraphicStyle::PS2,
+        GraphicStyle::PS4, GraphicStyle::PS1Remake, GraphicStyle::PS2Remake, GraphicStyle::Classic
+    };
+    for (auto st : allStyles) {
+        UserSettings perfSet = s4;
+        perfSet.graphicStyle = st;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 60; ++f) {
+            sms.runFrame(perfLayers);
+            auto out = algol::graphics::StylePipeline::renderFrame(perfLayers, perfSet, algol::graphics::AlgolPlanet::Palma);
+            assert(out.size() == 256u * 192u);
+            auto outHd = algol::graphics::StylePipeline::renderFrameHd(perfLayers, perfSet, algol::graphics::AlgolPlanet::Palma);
+            const bool expect2x = (st == GraphicStyle::PS2 || st == GraphicStyle::PS4 ||
+                                   st == GraphicStyle::PS1Remake || st == GraphicStyle::PS2Remake ||
+                                   st == GraphicStyle::Classic);
+            assert(outHd.width == (expect2x ? 512u : 256u));
+            assert(outHd.height == (expect2x ? 384u : 192u));
+            assert(outHd.pixels.size() == static_cast<size_t>(outHd.width) * outHd.height);
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        const double msPerFrame = std::chrono::duration<double, std::milli>(t1 - t0).count() / 60.0;
+        std::cout << "[C++ Perf] Style=" << static_cast<int>(st) << " Sms+Style+HD+Scan+Sharp: " << msPerFrame << " ms/frame\n";
+        assert(msPerFrame < 16.666); // Hard 60-FPS enforcement
+    }
+
+    // 15b. True 16:9 Widescreen (342x192 unstretched) verification
+    sms.widescreen16x9 = true;
+    sms.runFrame(perfLayers);
+    assert(perfLayers.width == 342u && perfLayers.height == 192u);
+    auto wideHd = algol::graphics::StylePipeline::renderFrameHd(perfLayers, s4, algol::graphics::AlgolPlanet::Palma);
+    assert(wideHd.width == 684u && wideHd.height == 384u);
+    sms.widescreen16x9 = false;
+
+    // 16. SaveStateManager (Autosave slot 0 + 20 manual slots) & SmsMachine serialize/deserialize
+    sms.ram[0x0100] = 0x42u;
+    sms.a = 0x7Au;
+    const auto savedBlob = sms.serializeState();
+    sms.ram[0x0100] = 0x00u;
+    sms.a = 0x00u;
+
+    const auto tmpSaveRoot = std::filesystem::temp_directory_path() / "algol_save_test";
+    std::filesystem::remove_all(tmpSaveRoot);
+    algol::save::SaveStateManager mgr(tmpSaveRoot);
+    assert(mgr.saveSlot(GameId::PS1, 0, sms.frames, "Auto: Camineet", 3, 0, savedBlob));
+    assert(mgr.saveSlot(GameId::PS1, 20, sms.frames, "Manual Slot 20", 5, 1, savedBlob));
+    const auto allSlots = mgr.listSlots(GameId::PS1);
+    assert(allSlots.size() == 21u);
+    assert(allSlots[0].exists && allSlots[0].label == "Auto: Camineet" && allSlots[0].level == 3u);
+    assert(allSlots[20].exists && allSlots[20].label == "Manual Slot 20" && allSlots[20].level == 5u);
+    assert(mgr.latestSaveSlotIndex(GameId::PS1) >= 0);
+
+    algol::save::SaveSlotInfo loadedInfo{};
+    std::vector<uint8_t> loadedBlob{};
+    assert(mgr.loadSlot(GameId::PS1, 20, loadedInfo, loadedBlob));
+    assert(sms.deserializeState(loadedBlob));
+    assert(sms.ram[0x0100] == 0x42u && sms.a == 0x7Au);
+    std::filesystem::remove_all(tmpSaveRoot);
+
+    // 17. Real SN76489 PSG & YM2413 FM PCM synthesis tests
+    algol::audio::AudioEngine aud{};
+    std::vector<int16_t> pcmOut;
+    aud.mixFrame(pcmOut);
+    assert(pcmOut.size() == 1600u); // 800 stereo samples
+    for (int16_t s : pcmOut) assert(s == 0); // Muted by default
+
+    // Unmute PSG tone channel 0 (A4 = 440Hz -> period ~ 254)
+    aud.psg.write(0x8Eu); // Ch0 low nibble
+    aud.psg.write(0x0Fu); // Ch0 high 6 bits
+    aud.psg.write(0x90u); // Ch0 attenuation = 0 (max volume)
+    aud.mixFrame(pcmOut);
+    int16_t minS = 0, maxS = 0;
+    for (int16_t s : pcmOut) { minS = std::min(minS, s); maxS = std::max(maxS, s); }
+    assert(minS < -500 && maxS > 500);
+
+    // Silence PSG, enable YM2413 FM key-on channel 0
+    aud.psg.write(0x9Fu);
+    aud.ym2413.enabled = true;
+    aud.ym2413.writeAddress(0x10u); aud.ym2413.writeData(0x80u);
+    aud.ym2413.writeAddress(0x20u); aud.ym2413.writeData(0x18u); // Key-on + block 4
+    aud.ym2413.writeAddress(0x30u); aud.ym2413.writeData(0x00u); // Max volume
+    aud.soundMode = SoundMode::AlwaysFm;
+    aud.mixFrame(pcmOut);
+    minS = 0; maxS = 0;
+    for (int16_t s : pcmOut) { minS = std::min(minS, s); maxS = std::max(maxS, s); }
+    assert(minS < -500 && maxS > 500);
+
+    // AlwaysPsg must silence FM
+    aud.soundMode = SoundMode::AlwaysPsg;
+    aud.mixFrame(pcmOut);
+    for (int16_t s : pcmOut) assert(s == 0);
+
+    std::cout << "[C++ Tests] All Algol Phases 0-6.1b tests passed!\n";
     return 0;
 }

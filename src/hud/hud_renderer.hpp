@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -21,11 +22,14 @@ struct HudDrawCommand {
     Rect rect{};
     float opacity = 1.0f;
     std::string label{};
-    uint8_t meta = 0; // MapCellKind or facing direction
+    uint8_t meta = 0; // MapCellKind, facing direction, or member active flag
+    algol::hooks::PartyMemberStatus member{};
 };
 
 struct HudDrawList {
     ScreenLayout layout{};
+    uint32_t mesetas = 0;
+    algol::hooks::AutomapSnapshot automap{};
     std::vector<HudDrawCommand> commands{};
 };
 
@@ -39,6 +43,8 @@ public:
         const algol::hooks::AutomapSnapshot& map
     ) {
         HudDrawList out{};
+        out.mesetas = party.mesetas;
+        out.automap = map;
         out.layout = computeScreenLayout(
             windowWidth,
             windowHeight,
@@ -54,19 +60,26 @@ public:
                 out.layout.partyStatusRect,
                 1.0f,
                 "PARTY_STATUS",
-                0
+                0,
+                {}
             });
 
-            const int32_t rowHeight = 72;
-            int32_t yOffset = out.layout.partyStatusRect.y + 36;
-            for (const auto& m : party.members) {
-                if (!m.active) continue;
+            const int32_t availH = std::max(120, out.layout.partyStatusRect.height - 56);
+            const int32_t rowHeight = std::min(78, availH / 4);
+            int32_t yOffset = out.layout.partyStatusRect.y + 44;
+
+            for (size_t i = 0; i < party.members.size() && i < 4; ++i) {
+                const auto& m = party.members[i];
                 out.commands.push_back(HudDrawCommand{
                     HudCommandKind::PartyMemberCard,
-                    Rect{ out.layout.partyStatusRect.x + 12, yOffset, out.layout.partyStatusRect.width - 24, rowHeight - 8 },
+                    Rect{ out.layout.partyStatusRect.x + 12, yOffset, out.layout.partyStatusRect.width - 24, rowHeight - 6 },
                     1.0f,
-                    m.name + " LV" + std::to_string(m.level) + " HP:" + std::to_string(m.hp) + "/" + std::to_string(m.maxHp),
-                    static_cast<uint8_t>(m.ailment)
+                    m.active
+                        ? (m.name + " LV " + std::to_string(m.level) + "  HP " + std::to_string(m.hp) + "/" + std::to_string(m.maxHp) +
+                           "  MP " + std::to_string(m.mp) + "/" + std::to_string(m.maxMp))
+                        : (m.name + "  ---"),
+                    m.active ? static_cast<uint8_t>(1) : static_cast<uint8_t>(0),
+                    m
                 });
                 yOffset += rowHeight;
             }
@@ -77,19 +90,29 @@ public:
         // - In 16:9 (if showMaps): floating translucent overlay in top-right corner
         if (out.layout.automapVisible) {
             const float alpha = out.layout.automapTranslucent ? out.layout.automapOpacity : 1.0f;
+            const std::string mapTitle = map.planetName + " - " + map.areaName +
+                (map.isDungeon ? (" B" + std::to_string(map.floor) + "F") : " (Overworld)");
+
             out.commands.push_back(HudDrawCommand{
                 HudCommandKind::AutomapPanel,
                 out.layout.automapRect,
                 alpha,
-                map.planetName + " - " + map.areaName,
-                static_cast<uint8_t>(map.isDungeon ? 1 : 0)
+                mapTitle,
+                static_cast<uint8_t>(map.isDungeon ? 1 : 0),
+                {}
             });
 
             if (map.width > 0 && map.height > 0 && map.cells.size() == static_cast<size_t>(map.width) * map.height) {
-                const int32_t cellW = std::max(4, (out.layout.automapRect.width - 24) / map.width);
-                const int32_t cellH = std::max(4, (out.layout.automapRect.height - 48) / map.height);
-                const int32_t baseX = out.layout.automapRect.x + 12;
-                const int32_t baseY = out.layout.automapRect.y + 32;
+                const int32_t padX = 16;
+                const int32_t padTop = 34;
+                const int32_t cellSize = std::max(
+                    4,
+                    std::min((out.layout.automapRect.width - padX * 2) / map.width,
+                             (out.layout.automapRect.height - padTop - 16) / map.height)
+                );
+                const int32_t gridW = cellSize * map.width;
+                const int32_t baseX = out.layout.automapRect.x + (out.layout.automapRect.width - gridW) / 2;
+                const int32_t baseY = out.layout.automapRect.y + padTop;
 
                 for (uint8_t y = 0; y < map.height; ++y) {
                     for (uint8_t x = 0; x < map.width; ++x) {
@@ -97,20 +120,22 @@ public:
                         if (cell == algol::hooks::MapCellKind::Unexplored) continue;
                         out.commands.push_back(HudDrawCommand{
                             HudCommandKind::AutomapCell,
-                            Rect{ baseX + x * cellW, baseY + y * cellH, cellW, cellH },
+                            Rect{ baseX + x * cellSize, baseY + y * cellSize, cellSize - 1, cellSize - 1 },
                             alpha,
                             "",
-                            static_cast<uint8_t>(cell)
+                            static_cast<uint8_t>(cell),
+                            {}
                         });
                     }
                 }
 
                 out.commands.push_back(HudDrawCommand{
                     HudCommandKind::AutomapPlayerMarker,
-                    Rect{ baseX + map.playerX * cellW, baseY + map.playerY * cellH, cellW, cellH },
+                    Rect{ baseX + map.playerX * cellSize, baseY + map.playerY * cellSize, cellSize - 1, cellSize - 1 },
                     alpha,
                     "PLAYER",
-                    map.facing
+                    map.facing,
+                    {}
                 });
             }
         }
