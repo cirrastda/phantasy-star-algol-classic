@@ -50,7 +50,7 @@ description: Rules for Graphic Styles, Filters, Sega Ages 4:3/16:9 HUD & Automap
      - **Differentiate Every Structure & Biome Category** with dedicated `2×` sprite assets (`assets/style_buildings/<style>_*.rgba`, `64×64` for `4×4` buildings, `32×32` for `2×2` trees) — NEVER hand-coded flat C++ rectangles and NEVER mere color filters over PS1:
        - **City Houses vs Village Houses vs Destroyed/Ruined Houses**
        - **Shops (`SHOP`), Hospitals / Churches / Sanctuaries (Domes), Spaceports, `EXIT` Arches**
-       - **Trees, Bushes, Grass/Turf, Cobblestone/Tech Streets, City Walls, Caves, Towers, and 3D Dungeons**
+       - **Trees, Bushes, Grass/Turf, Water & Sand/Coastlines (all with per-style 64×64 seamless world-space texture: PS2 dark-dithered turf/caustic cobalt water/cracked amber dirt, PS4 blade tufts/slate-navy water/speckled sand, Gen:1/2 painterly grass/teal-emerald water/brushed sand, Classic HD-2D sunlit blades/rippling water/sand), Cobblestone/Tech Streets, City Walls, Caves, Towers, and 3D Dungeons**
        - **Characters & NPCs** (Alis, party members, town guards, villagers) harmonized with the active style's outlines and palette.
      - **Zero Tile Leaks**: Validate `Mat::Masonry` with >= 2 nametable neighbors (`masonryValid`) while preserving dark outlines on `EXIT`/arches; include the `ty - 1` top dome-cap row in `4×4` house/dome footprints; preserve tree trunks (`cntWarm <= 18` in `Mat::Foliage`); and style `16:9` side margins (`sidePad > 0`).
    - **Bidirectional Style Support**: Playing PS2 or PS4 in `PS1` style (or PS1 in `PS2`/`PS4`/`Gen:1`/`Gen:2`/`Classic` style) MUST also re-tile/re-palette into authentic target-era tiles, proportions, and palettes (never just a color filter).

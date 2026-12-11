@@ -14,7 +14,10 @@
 #include "graphics/style_pipeline.hpp"
 #include "graphics/vdp_layers.hpp"
 #include "hooks/ps1_ram_map.hpp"
+#include "hooks/ps2_ram_map.hpp"
+#include "hooks/ps4_ram_map.hpp"
 #include "hud/hud_renderer.hpp"
+#include "recomp_runtime/md_machine.hpp"
 #include "recomp_runtime/sms_machine.hpp"
 #include "save/save_manager.hpp"
 #include "ui/in_game_menu.hpp"
@@ -56,6 +59,36 @@ std::filesystem::path findPs1Rom(const std::string& explicitPath) {
     return {};
 }
 
+std::filesystem::path findMdRom(const char* gamePrefix) {
+    const std::string p(gamePrefix);
+    for (const std::string& candidate : {
+        "build/rom_pipeline/normalized_roms/" + p + "_pt_br.bin",
+        "build/rom_pipeline/normalized_roms/" + p + "_en_us.bin",
+        "build/rom_pipeline/normalized_roms/" + p + "_ja_jp.bin"
+    }) {
+        if (std::filesystem::exists(candidate)) return candidate;
+    }
+    return {};
+}
+
+const char* gameIdCode(algol::core::GameId g) noexcept {
+    switch (g) {
+        case algol::core::GameId::PS2: return "PS2";
+        case algol::core::GameId::PS4: return "PS4";
+        case algol::core::GameId::PS1:
+        default: return "PS1";
+    }
+}
+
+std::wstring gameDisplayTitle(algol::core::GameId g) {
+    switch (g) {
+        case algol::core::GameId::PS2: return L"PHANTASY STAR II";
+        case algol::core::GameId::PS4: return L"PHANTASY STAR IV";
+        case algol::core::GameId::PS1:
+        default: return L"PHANTASY STAR I";
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -78,7 +111,11 @@ int main(int argc, char** argv) {
 
     algol::core::UserSettings settings{};
     const auto romPath = findPs1Rom(romArg);
+    const auto ps2RomPath = findMdRom("ps2");
+    const auto ps4RomPath = findMdRom("ps4");
     algol::runtime::SmsMachine machine{};
+    algol::runtime::MdMachine mdPs2{};
+    algol::runtime::MdMachine mdPs4{};
 
     if (!romPath.empty()) {
         auto romBytes = loadBinaryFile(romPath);
@@ -90,9 +127,20 @@ int main(int argc, char** argv) {
         std::cout << "[Algol Runtime] No PS1 ROM found in build/rom_pipeline/normalized_roms/ or roms/.\n";
     }
 
+    if (!ps2RomPath.empty()) {
+        mdPs2.loadRom(loadBinaryFile(ps2RomPath));
+        std::cout << "[Algol Runtime] Loaded PS2 ROM: " << ps2RomPath.string() << "\n";
+    }
+    if (!ps4RomPath.empty()) {
+        mdPs4.loadRom(loadBinaryFile(ps4RomPath));
+        std::cout << "[Algol Runtime] Loaded PS4 ROM: " << ps4RomPath.string() << "\n";
+    }
+
     algol::graphics::VdpFrameLayers layers{};
     algol::hooks::AutomapTracker automap(16, 16);
     algol::hooks::ps1::Ps1LiveRewardScaler rewardScaler{};
+    algol::hooks::ps2::Ps2LiveRewardScaler ps2RewardScaler{};
+    algol::hooks::ps4::Ps4LiveRewardScaler ps4RewardScaler{};
 
     if (headlessFrames > 0) {
         for (int f = 0; f < headlessFrames; ++f) {
@@ -249,6 +297,83 @@ int main(int argc, char** argv) {
         const bool lmsOk = (tName == "Camineet") && hasLm("Odin Cave", 76, 63) && hasLm("Triada", 32, 76);
         emit("town_and_landmarks", lmsOk, "town=" + tName);
 
+        // 7. Phantasy Star II (Mega Drive) Recomp Boot, 60-FPS, 16:9 Widescreen & Multipliers
+        auto auditMdGame = [&](const char* tag, algol::runtime::MdMachine& md, const std::filesystem::path& rPath) {
+            emit((std::string(tag) + "_rom_loaded").c_str(), !md.rom.empty(), rPath.empty() ? "none" : rPath.string());
+            uint32_t nonBlack = 0;
+            double msPerFrame = 999.0;
+            uint32_t w16 = 0, h16 = 0;
+            int32_t mdMaxPcm = 0;
+            if (!md.rom.empty()) {
+                md.reset();
+                algol::graphics::VdpFrameLayers mdLayers{};
+                std::vector<int16_t> mdPcm(735u * 2u, 0);
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int f = 0; f < 540; ++f) {
+                    md.runFrame(mdLayers);
+                    md.audio.mixFrame(mdPcm);
+                    for (int16_t s : mdPcm) {
+                        const int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
+                        if (a > mdMaxPcm) mdMaxPcm = a;
+                    }
+                }
+                const auto t1 = std::chrono::steady_clock::now();
+                msPerFrame = std::chrono::duration<double, std::milli>(t1 - t0).count() / 540.0;
+                for (const auto& px : mdLayers.composited) {
+                    if (px.r > 4u || px.g > 4u || px.b > 4u) nonBlack++;
+                }
+                md.widescreen16x9 = true;
+                md.runFrame(mdLayers);
+                w16 = mdLayers.width;
+                h16 = mdLayers.height;
+                md.widescreen16x9 = false;
+            }
+            emit((std::string(tag) + "_boot_frame_active").c_str(), nonBlack > 500u && msPerFrame < 16.666 && mdMaxPcm > 0,
+                 "non_black=" + std::to_string(nonBlack) + " max_pcm=" + std::to_string(mdMaxPcm) +
+                 " ms_per_frame=" + std::to_string(msPerFrame) +
+                 " pc=0x" + ([&](){ char b[16]; snprintf(b, sizeof(b), "%X", md.pc); return std::string(b); })());
+            emit((std::string(tag) + "_widescreen_16x9").c_str(), w16 == 398u && h16 == 224u,
+                 "wide=" + std::to_string(w16) + "x" + std::to_string(h16));
+        };
+        auditMdGame("ps2", mdPs2, ps2RomPath);
+        auditMdGame("ps4", mdPs4, ps4RomPath);
+
+        // 8. PS2 & PS4 XP/Meseta Multipliers
+        {
+            std::array<uint8_t, 65536> ps2Ram{};
+            algol::hooks::ps2::Ps2LiveRewardScaler s2{};
+            algol::core::UserSettings m4{};
+            m4.xpMultiplier = 4.0;
+            m4.mesetaMultiplier = 4.0;
+            ps2Ram[algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffMaxHp + 1u] = 40u;
+            ps2Ram[algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffLevel] = 1u;
+            algol::hooks::ps2::writeBe32(ps2Ram, algol::hooks::ps2::addr::kMesetas, 100u);
+            s2.reset(ps2Ram);
+            s2.forceWarmupForTest();
+            algol::hooks::ps2::writeBe32(ps2Ram, algol::hooks::ps2::addr::kMesetas, 110u);
+            algol::hooks::ps2::writeBe32(ps2Ram, algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffXp, 15u);
+            s2.update(ps2Ram, m4);
+            const bool ps2MultOk =
+                algol::hooks::ps2::readBe32(ps2Ram, algol::hooks::ps2::addr::kMesetas) == 140u &&
+                algol::hooks::ps2::readBe32(ps2Ram, algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffXp) == 60u;
+
+            std::array<uint8_t, 65536> ps4Ram{};
+            algol::hooks::ps4::Ps4LiveRewardScaler s4{};
+            ps4Ram[algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffMaxHp + 1u] = 42u;
+            ps4Ram[algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffLevel] = 1u;
+            algol::hooks::ps4::writeBe32(ps4Ram, algol::hooks::ps4::addr::kMesetas, 200u);
+            s4.reset(ps4Ram);
+            s4.forceWarmupForTest();
+            algol::hooks::ps4::writeBe32(ps4Ram, algol::hooks::ps4::addr::kMesetas, 225u);
+            algol::hooks::ps4::writeBe32(ps4Ram, algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffXp, 20u);
+            s4.update(ps4Ram, m4);
+            const bool ps4MultOk =
+                algol::hooks::ps4::readBe32(ps4Ram, algol::hooks::ps4::addr::kMesetas) == 300u &&
+                algol::hooks::ps4::readBe32(ps4Ram, algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffXp) == 80u;
+            emit("md_xp_meseta_multipliers", ps2MultOk && ps4MultOk,
+                 "ps2=" + std::string(ps2MultOk ? "ok" : "fail") + " ps4=" + std::string(ps4MultOk ? "ok" : "fail"));
+        }
+
         return failures == 0 ? 0 : 1;
     }
 
@@ -266,9 +391,12 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories("build/qa/screenshots");
     }
     algol::save::SaveStateManager saveMgr(qaBridge ? "build/qa/playtest_saves" : "saves");
-    algol::ui::AppScreenState screen = algol::ui::AppScreenState::SplashScreen;
+    algol::ui::AppScreenState screen = algol::ui::AppScreenState::ProducerLogos;
     std::wstring mainBanner;
-    const auto splashStart = std::chrono::steady_clock::now();
+    int producerLogoIdx = 0;
+    auto producerLogoStart = std::chrono::steady_clock::now();
+    constexpr auto kProducerLogoDuration = std::chrono::milliseconds(4500);
+    auto splashStart = std::chrono::steady_clock::now();
     constexpr auto kSplashDuration = std::chrono::milliseconds(2800);
 
     bool prevInTown = false;
@@ -276,6 +404,12 @@ int main(int argc, char** argv) {
     uint8_t prevMode = 0;
     uint32_t prevPartyXpSum = 0;
     uint64_t lastAutosaveFrame = 0;
+    algol::core::GameId activeGame = algol::core::GameId::PS1;
+    bool classicModeActive = false;
+
+    auto activeMd = [&]() -> algol::runtime::MdMachine& {
+        return (activeGame == algol::core::GameId::PS4) ? mdPs4 : mdPs2;
+    };
 
     auto toWideSimple = [](const std::string& s) {
         return std::wstring(s.begin(), s.end());
@@ -283,15 +417,28 @@ int main(int argc, char** argv) {
 
     auto sumPartyXp = [&]() -> uint32_t {
         uint32_t sum = 0;
-        const auto p = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
+        const auto p = (activeGame == algol::core::GameId::PS1)
+            ? algol::hooks::ps1::readPartyFromSmsRam(machine.ram)
+            : ((activeGame == algol::core::GameId::PS2)
+                ? algol::hooks::ps2::readPartyFromMdRam(mdPs2.ram)
+                : algol::hooks::ps4::readPartyFromMdRam(mdPs4.ram));
         for (const auto& m : p.members) if (m.active) sum += m.xp;
         return sum;
     };
 
-    auto startFreshPs1Session = [&]() {
-        machine.reset();
+    auto startFreshSession = [&](algol::core::GameId game) {
+        activeGame = game;
         automap = algol::hooks::AutomapTracker(16, 16);
-        rewardScaler.reset(machine.ram);
+        if (activeGame == algol::core::GameId::PS1) {
+            machine.reset();
+            rewardScaler.reset(machine.ram);
+        } else if (activeGame == algol::core::GameId::PS2) {
+            mdPs2.reset();
+            ps2RewardScaler.reset(mdPs2.ram);
+        } else {
+            mdPs4.reset();
+            ps4RewardScaler.reset(mdPs4.ram);
+        }
         prevInTown = false;
         prevInDungeon = false;
         prevMode = 0;
@@ -301,9 +448,17 @@ int main(int argc, char** argv) {
     };
 
     auto stopActiveGameSession = [&]() {
-        machine.reset();
+        if (activeGame == algol::core::GameId::PS1) {
+            machine.reset();
+            rewardScaler.reset(machine.ram);
+        } else if (activeGame == algol::core::GameId::PS2) {
+            mdPs2.reset();
+            ps2RewardScaler.reset(mdPs2.ram);
+        } else {
+            mdPs4.reset();
+            ps4RewardScaler.reset(mdPs4.ram);
+        }
         automap = algol::hooks::AutomapTracker(16, 16);
-        rewardScaler.reset(machine.ram);
         prevInTown = false;
         prevInDungeon = false;
         prevMode = 0;
@@ -312,40 +467,65 @@ int main(int argc, char** argv) {
     };
 
     auto saveStateToSlot = [&](int slotIndex, const std::string& customLabel = "") -> bool {
-        if (machine.rom.empty()) return false;
-        const uint8_t mapId = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
-        const uint8_t planetId = algol::hooks::ps1::planetForMapId(mapId);
-        const bool inDng = algol::hooks::ps1::isDungeonActive(machine.ram);
-        const bool inTwn = algol::hooks::ps1::isTownActive(machine.ram);
-        const auto partySnap = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
-        const uint8_t lv = partySnap.members.empty() ? 1u : partySnap.members[0].level;
-        std::string lbl = customLabel;
-        if (lbl.empty()) {
-            lbl = inDng ? ("Dungeon B" + std::to_string(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1) + "F")
-                        : (inTwn ? algol::hooks::ps1::townNameForRam(machine.ram) : "Overworld");
+        if (activeGame == algol::core::GameId::PS1) {
+            if (machine.rom.empty()) return false;
+            const uint8_t mapId = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
+            const uint8_t planetId = algol::hooks::ps1::planetForMapId(mapId);
+            const bool inDng = algol::hooks::ps1::isDungeonActive(machine.ram);
+            const bool inTwn = algol::hooks::ps1::isTownActive(machine.ram);
+            const auto partySnap = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
+            const uint8_t lv = partySnap.members.empty() ? 1u : partySnap.members[0].level;
+            std::string lbl = customLabel;
+            if (lbl.empty()) {
+                lbl = inDng ? ("Dungeon B" + std::to_string(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1) + "F")
+                            : (inTwn ? algol::hooks::ps1::townNameForRam(machine.ram) : "Overworld");
+            }
+            return saveMgr.saveSlot(algol::core::GameId::PS1, slotIndex, machine.frames, lbl, lv, planetId, machine.serializeState());
+        } else {
+            auto& md = activeMd();
+            if (md.rom.empty()) return false;
+            const auto partySnap = (activeGame == algol::core::GameId::PS2)
+                ? algol::hooks::ps2::readPartyFromMdRam(md.ram)
+                : algol::hooks::ps4::readPartyFromMdRam(md.ram);
+            const uint8_t lv = partySnap.members.empty() ? 1u : partySnap.members[0].level;
+            const uint8_t planetId = (activeGame == algol::core::GameId::PS2)
+                ? algol::hooks::ps2::planetForMapId(md.ram[algol::hooks::ps2::addr::kMapId])
+                : algol::hooks::ps4::planetForMapId(md.ram[algol::hooks::ps4::addr::kMapId]);
+            const std::string lbl = customLabel.empty()
+                ? (activeGame == algol::core::GameId::PS2 ? "Motavia (PS2)" : "Motavia (PS4)")
+                : customLabel;
+            return saveMgr.saveSlot(activeGame, slotIndex, md.frames, lbl, lv, planetId, md.saveState());
         }
-        return saveMgr.saveSlot(algol::core::GameId::PS1, slotIndex, machine.frames, lbl, lv, planetId, machine.serializeState());
     };
 
     auto loadStateFromSlot = [&](int slotIndex) -> bool {
-        if (machine.rom.empty()) return false;
         algol::save::SaveSlotInfo info{};
         std::vector<uint8_t> payload{};
-        if (!saveMgr.loadSlot(algol::core::GameId::PS1, slotIndex, info, payload)) return false;
-        if (!machine.deserializeState(payload)) return false;
-        automap = algol::hooks::AutomapTracker(16, 16);
-        rewardScaler.reset(machine.ram);
-        prevInDungeon = algol::hooks::ps1::isDungeonActive(machine.ram);
-        prevInTown = !prevInDungeon && algol::hooks::ps1::isTownActive(machine.ram);
-        prevMode = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
-        prevPartyXpSum = sumPartyXp();
-        lastAutosaveFrame = machine.frames;
+        if (!saveMgr.loadSlot(activeGame, slotIndex, info, payload)) return false;
+        if (activeGame == algol::core::GameId::PS1) {
+            if (machine.rom.empty() || !machine.deserializeState(payload)) return false;
+            automap = algol::hooks::AutomapTracker(16, 16);
+            rewardScaler.reset(machine.ram);
+            prevInDungeon = algol::hooks::ps1::isDungeonActive(machine.ram);
+            prevInTown = !prevInDungeon && algol::hooks::ps1::isTownActive(machine.ram);
+            prevMode = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
+            prevPartyXpSum = sumPartyXp();
+            lastAutosaveFrame = machine.frames;
+        } else {
+            auto& md = activeMd();
+            if (md.rom.empty() || !md.loadState(payload)) return false;
+            automap = algol::hooks::AutomapTracker(16, 16);
+            if (activeGame == algol::core::GameId::PS2) ps2RewardScaler.reset(md.ram);
+            else ps4RewardScaler.reset(md.ram);
+            prevPartyXpSum = sumPartyXp();
+            lastAutosaveFrame = md.frames;
+        }
         screen = algol::ui::AppScreenState::PlayingGame;
         return true;
     };
 
     auto buildSlotRows = [&](bool isSaveMode) -> std::vector<std::wstring> {
-        const auto slots = saveMgr.listSlots(algol::core::GameId::PS1);
+        const auto slots = saveMgr.listSlots(activeGame);
         std::vector<std::wstring> out;
         const int startIdx = isSaveMode ? 1 : 0;
         for (int i = startIdx; i < static_cast<int>(slots.size()); ++i) {
@@ -356,7 +536,11 @@ int main(int argc, char** argv) {
             if (!s.exists) {
                 out.push_back(prefix + L"--- Vazio ---");
             } else {
-                const std::string pName = algol::hooks::ps1::planetName(s.planetId);
+                const std::string pName = (activeGame == algol::core::GameId::PS1)
+                    ? algol::hooks::ps1::planetName(s.planetId)
+                    : ((activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::planetName(s.planetId)
+                        : algol::hooks::ps4::planetName(s.planetId));
                 out.push_back(
                     prefix + toWideSimple(s.label) + L"  •  Lv " + std::to_wstring(s.level) +
                     L"  •  " + toWideSimple(pName) + L"  (" + toWideSimple(s.timestampText) + L")"
@@ -385,6 +569,7 @@ int main(int argc, char** argv) {
 
     auto screenName = [](algol::ui::AppScreenState s) -> const char* {
         switch (s) {
+            case algol::ui::AppScreenState::ProducerLogos: return "ProducerLogos";
             case algol::ui::AppScreenState::SplashScreen: return "SplashScreen";
             case algol::ui::AppScreenState::MainMenu: return "MainMenu";
             case algol::ui::AppScreenState::OptionsMenu: return "OptionsMenu";
@@ -444,6 +629,26 @@ int main(int argc, char** argv) {
                         if (algol::core::isAllowedMultiplier(mm)) settings.mesetaMultiplier = mm;
                     }
                     std::cout << "QA_ACK|SET_MULT|" << settings.xpMultiplier << "|" << settings.mesetaMultiplier << "\n" << std::flush;
+                } else if (line.rfind("SET_FILTERS ", 0) == 0) {
+                    int sc = 0, sh = 0;
+                    if (sscanf(line.c_str() + 12, "%d %d", &sc, &sh) == 2) {
+                        settings.scanlines = static_cast<algol::core::ScanlinePreset>(std::clamp(sc, 0, 3));
+                        settings.sharpen = (sh != 0);
+                    }
+                    std::cout << "QA_ACK|SET_FILTERS|" << static_cast<int>(settings.scanlines) << "|" << (settings.sharpen ? 1 : 0) << "\n" << std::flush;
+                } else if (line.rfind("SET_MAPS ", 0) == 0) {
+                    settings.showMaps = (std::atoi(line.c_str() + 9) != 0);
+                    std::cout << "QA_ACK|SET_MAPS|" << (settings.showMaps ? 1 : 0) << "\n" << std::flush;
+                } else if (line.rfind("LAUNCH_GAME ", 0) == 0) {
+                    const std::string gArg = line.substr(12);
+                    if (gArg == "ps2" || gArg == "PS2") {
+                        startFreshSession(algol::core::GameId::PS2);
+                    } else if (gArg == "ps4" || gArg == "PS4") {
+                        startFreshSession(algol::core::GameId::PS4);
+                    } else {
+                        startFreshSession(algol::core::GameId::PS1);
+                    }
+                    std::cout << "QA_ACK|LAUNCH_GAME|" << gameIdCode(activeGame) << "\n" << std::flush;
                 } else if (line.rfind("DUMP_TILES ", 0) == 0) {
                     const std::string outPath = line.substr(11);
                     std::ofstream ofs(outPath, std::ios::trunc);
@@ -495,6 +700,14 @@ int main(int argc, char** argv) {
                         ofs << "\n  ]\n}\n";
                     }
                     std::cout << "QA_ACK|DUMP_MAP|" << outPath << "\n" << std::flush;
+                } else if (line.rfind("DUMP_MD_RAM ", 0) == 0) {
+                    const std::string outPath = line.substr(12);
+                    std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
+                    if (ofs && activeGame != algol::core::GameId::PS1) {
+                        const auto& md = activeMd();
+                        ofs.write(reinterpret_cast<const char*>(md.ram.data()), static_cast<std::streamsize>(md.ram.size()));
+                    }
+                    std::cout << "QA_ACK|DUMP_MD_RAM|" << outPath << "\n" << std::flush;
                 } else if (line.rfind("STEP ", 0) == 0) {
                     // Format: STEP <frames> <holdMaskHex> <tapVksCsvOrDash> <screenshotPathOrDash>
                     int frames = 1;
@@ -533,12 +746,31 @@ int main(int argc, char** argv) {
         const bool navLeft  = win.consumeKeyJustPressed(VK_LEFT)  || win.consumeKeyJustPressed('A') || (joyJustPressed & algol::input::Left) != 0u;
         const bool navRight = win.consumeKeyJustPressed(VK_RIGHT) || win.consumeKeyJustPressed('D') || (joyJustPressed & algol::input::Right) != 0u;
         const bool navOk    = win.consumeKeyJustPressed(VK_RETURN)|| win.consumeKeyJustPressed('Z') || (joyJustPressed & algol::input::ActionA) != 0u;
-        const bool escKey   = win.consumeKeyJustPressed(VK_ESCAPE);
-        const bool startBtn = (joyJustPressed & algol::input::Start) != 0u;
-        const bool menuTogglePressed = escKey || startBtn;
-        const bool navBack  = escKey || win.consumeKeyJustPressed('X') || (joyJustPressed & algol::input::ActionB) != 0u;
+        const bool escKey      = win.consumeKeyJustPressed(VK_ESCAPE);
+        const bool openMenuBtn = (joyJustPressed & algol::input::OpenMenu) != 0u;
+        const bool startBtn    = (joyJustPressed & algol::input::Start) != 0u;
+        const bool menuTogglePressed = escKey || openMenuBtn;
+        const bool navBack     = escKey || openMenuBtn || win.consumeKeyJustPressed('X') || (joyJustPressed & algol::input::ActionB) != 0u;
 
-        if (screen == algol::ui::AppScreenState::SplashScreen) {
+        if (screen == algol::ui::AppScreenState::ProducerLogos) {
+            const auto elapsedLogo = clock::now() - producerLogoStart;
+            const float logoProgress = static_cast<float>(
+                std::chrono::duration<double>(elapsedLogo).count() /
+                std::chrono::duration<double>(kProducerLogoDuration).count()
+            );
+            win.presentProducerLogo(producerLogoIdx, logoProgress);
+            if (menuTogglePressed) {
+                screen = algol::ui::AppScreenState::SplashScreen;
+                splashStart = clock::now();
+            } else if (logoProgress >= 1.0f || navOk || win.consumeKeyJustPressed(VK_SPACE)) {
+                producerLogoIdx++;
+                producerLogoStart = clock::now();
+                if (producerLogoIdx >= 3) {
+                    screen = algol::ui::AppScreenState::SplashScreen;
+                    splashStart = clock::now();
+                }
+            }
+        } else if (screen == algol::ui::AppScreenState::SplashScreen) {
             const auto elapsedSplash = clock::now() - splashStart;
             const float progress = static_cast<float>(
                 std::chrono::duration<double>(elapsedSplash).count() /
@@ -567,11 +799,29 @@ int main(int argc, char** argv) {
                     if (machine.rom.empty()) {
                         mainBanner = L"ROM de Phantasy Star I nao encontrada. Rode o Builder (npm run launcher).";
                     } else {
+                        classicModeActive = (menu.mainCursor == 0);
+                        activeGame = algol::core::GameId::PS1;
                         menu.startCursor = 0;
                         screen = algol::ui::AppScreenState::GameStartMenu;
                     }
-                } else if (menu.mainCursor == 2 || menu.mainCursor == 3) {
-                    mainBanner = L"PS2 / PS4 (Fase 6.2/6.3): ROM validada e recompilada; runtime interativo em desenvolvimento.";
+                } else if (menu.mainCursor == 2) {
+                    if (mdPs2.rom.empty()) {
+                        mainBanner = L"ROM de Phantasy Star II nao encontrada. Rode o Builder (npm run launcher).";
+                    } else {
+                        classicModeActive = false;
+                        activeGame = algol::core::GameId::PS2;
+                        menu.startCursor = 0;
+                        screen = algol::ui::AppScreenState::GameStartMenu;
+                    }
+                } else if (menu.mainCursor == 3) {
+                    if (mdPs4.rom.empty()) {
+                        mainBanner = L"ROM de Phantasy Star IV nao encontrada. Rode o Builder (npm run launcher).";
+                    } else {
+                        classicModeActive = false;
+                        activeGame = algol::core::GameId::PS4;
+                        menu.startCursor = 0;
+                        screen = algol::ui::AppScreenState::GameStartMenu;
+                    }
                 } else if (menu.mainCursor == 4) {
                     menu.optCursor = 0;
                     screen = algol::ui::AppScreenState::OptionsMenu;
@@ -581,7 +831,7 @@ int main(int argc, char** argv) {
             }
             win.presentMainMenu(items, menu.mainCursor, settings, mainBanner);
         } else if (screen == algol::ui::AppScreenState::GameStartMenu) {
-            const int latestIdx = saveMgr.latestSaveSlotIndex(algol::core::GameId::PS1);
+            const int latestIdx = saveMgr.latestSaveSlotIndex(activeGame);
             const bool hasSave = (latestIdx >= 0);
             std::vector<std::wstring> items;
             if (hasSave) items.push_back(L"Continuar Jogo");
@@ -604,14 +854,14 @@ int main(int argc, char** argv) {
                     menu.slotCursor = 0;
                     screen = algol::ui::AppScreenState::SaveSlotMenu;
                 } else if (menu.startCursor == newIdx) {
-                    startFreshPs1Session();
+                    startFreshSession(activeGame);
                 } else {
                     screen = algol::ui::AppScreenState::MainMenu;
                 }
             } else if (navBack || menuTogglePressed) {
                 screen = algol::ui::AppScreenState::MainMenu;
             }
-            win.presentChoiceMenu(L"PHANTASY STAR I", L"Selecione como deseja iniciar a jornada", items, menu.startCursor, false);
+            win.presentChoiceMenu(gameDisplayTitle(activeGame), L"Selecione como deseja iniciar a jornada", items, menu.startCursor, false);
         } else if (screen == algol::ui::AppScreenState::PauseMenu) {
             const std::vector<std::wstring> items = {
                 L"Continuar",
@@ -646,7 +896,7 @@ int main(int argc, char** argv) {
             } else if (navBack || menuTogglePressed) {
                 screen = algol::ui::AppScreenState::PlayingGame;
             }
-            win.presentChoiceMenu(L"MENU DE PAUSA", L"START / ESC: Voltar ao Jogo", items, menu.pauseCursor, true);
+            win.presentChoiceMenu(L"MENU DE PAUSA", L"SELECT / ESC: Voltar ao Jogo", items, menu.pauseCursor, true);
         } else if (screen == algol::ui::AppScreenState::SaveSlotMenu) {
             const auto rows = buildSlotRows(menu.slotModeIsSave);
             const int n = static_cast<int>(rows.size());
@@ -655,7 +905,7 @@ int main(int argc, char** argv) {
             if (navOk) {
                 if (menu.slotModeIsSave) {
                     const int targetSlot = menu.slotCursor + 1;
-                    const auto slots = saveMgr.listSlots(algol::core::GameId::PS1);
+                    const auto slots = saveMgr.listSlots(activeGame);
                     if (targetSlot < static_cast<int>(slots.size()) && slots[targetSlot].exists) {
                         menu.pendingOverwriteSlot = targetSlot;
                         menu.confirmCursor = 1;
@@ -762,26 +1012,28 @@ int main(int argc, char** argv) {
                     settings.showMaps = !settings.showMaps;
                 }
 
-                machine.applySoundMode(settings.soundMode);
-                machine.mesetaMultiplier = settings.mesetaMultiplier;
-                machine.widescreen16x9 = (settings.aspectRatio == algol::core::AspectRatio::Ratio16x9);
-                machine.input.setMask(win.pollInputMask() | joyMask);
-                if (!machine.rom.empty()) {
-                    machine.runFrame(layers);
-                    rewardScaler.update(machine.ram, settings, machine.preScaledMesetasThisFrame);
-                    machine.audio.mixFrame(audioFrameBuf);
-                    audioOut.submitFrame(audioFrameBuf);
-                } else {
-                    layers.resize(256, 192);
-                }
+                if (activeGame == algol::core::GameId::PS1) {
+                    machine.applySoundMode(settings.soundMode);
+                    machine.mesetaMultiplier = settings.mesetaMultiplier;
+                    machine.widescreen16x9 = (settings.aspectRatio == algol::core::AspectRatio::Ratio16x9);
+                    machine.input.setMask(win.pollInputMask() | joyMask);
+                    if (startBtn || win.consumeKeyJustPressed('P')) {
+                        machine.triggerPauseNmi();
+                    }
+                    if (!machine.rom.empty()) {
+                        machine.runFrame(layers);
+                        rewardScaler.update(machine.ram, settings, machine.preScaledMesetasThisFrame);
+                        machine.audio.mixFrame(audioFrameBuf);
+                        audioOut.submitFrame(audioFrameBuf);
+                    } else {
+                        layers.resize(256, 192);
+                    }
 
-                const uint8_t mapId = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
-                const uint8_t planetId = algol::hooks::ps1::planetForMapId(mapId);
-                const auto activePlanet = (planetId == 1u)
-                    ? algol::graphics::AlgolPlanet::Motavia
-                    : ((planetId == 2u) ? algol::graphics::AlgolPlanet::Dezoris : algol::graphics::AlgolPlanet::Palma);
-                auto styled = algol::graphics::StylePipeline::renderFrameHd(layers, settings, activePlanet);
-                if (const auto* sp = algol::graphics::StylePackRegistry::instance().packFor(settings.graphicStyle)) {
+                    const uint8_t mapId = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
+                    const uint8_t planetId = algol::hooks::ps1::planetForMapId(mapId);
+                    const auto activePlanet = (planetId == 1u)
+                        ? algol::graphics::AlgolPlanet::Motavia
+                        : ((planetId == 2u) ? algol::graphics::AlgolPlanet::Dezoris : algol::graphics::AlgolPlanet::Palma);
                     const uint8_t gm = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
                     using SK = algol::graphics::SmsMode4Renderer::SceneKind;
                     SK sk = SK::Overworld;
@@ -789,50 +1041,115 @@ int main(int argc, char** argv) {
                     else if (gm == 0x0Cu) sk = SK::Battle;
                     else if (algol::hooks::ps1::isDungeonActive(machine.ram)) sk = SK::Dungeon3D;
                     else if (algol::hooks::ps1::isTownActive(machine.ram)) sk = SK::Town;
-                    algol::graphics::SmsMode4Renderer::applyTileAssetOverrides(
-                        machine.vdp, *sp, settings.graphicStyle, styled.width, styled.height, styled.pixels, sk);
-                }
-                const auto party = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
-                algol::hooks::ps1::updateAutomapFromSmsRam(machine.ram, automap);
-                const bool inDungeon = algol::hooks::ps1::isDungeonActive(machine.ram);
-                const bool inTown = algol::hooks::ps1::isTownActive(machine.ram);
-                const std::string areaLabel = inDungeon
-                    ? ("Dungeon B" + std::to_string(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1) + "F")
-                    : (inTown ? algol::hooks::ps1::townNameForRam(machine.ram) : "Overworld");
-
-                if (settings.autosaveEnabled && !machine.rom.empty()) {
-                    const uint8_t curMode = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
-                    uint32_t curXpSum = 0;
-                    for (const auto& m : party.members) if (m.active) curXpSum += m.xp;
-                    const bool overworldNow = (curMode == 0x08u || curMode == 0x09u);
-                    const bool townTransition = (inTown != prevInTown) && (inTown || overworldNow);
-                    const bool dungeonTransition = (inDungeon != prevInDungeon) && (inDungeon || overworldNow);
-                    const bool battleVictory = (prevMode == 0x0Eu && curMode != 0x0Eu && curXpSum > prevPartyXpSum);
-                    if ((townTransition || dungeonTransition || battleVictory) &&
-                        machine.frames >= 120u && (machine.frames - lastAutosaveFrame) >= 180u) {
-                        saveStateToSlot(0, "Auto: " + areaLabel);
-                        lastAutosaveFrame = machine.frames;
+                    auto renderSettings = settings;
+                    if (sk == SK::TitleOrMenu) renderSettings.graphicStyle = algol::core::GraphicStyle::Original;
+                    auto styled = algol::graphics::StylePipeline::renderFrameHd(layers, renderSettings, activePlanet);
+                    if (sk != SK::TitleOrMenu) {
+                        if (const auto* sp = algol::graphics::StylePackRegistry::instance().packFor(settings.graphicStyle)) {
+                            algol::graphics::SmsMode4Renderer::applyTileAssetOverrides(
+                                machine.vdp, *sp, settings.graphicStyle, styled.width, styled.height, styled.pixels, sk);
+                        }
                     }
-                    prevInTown = inTown;
-                    prevInDungeon = inDungeon;
-                    prevMode = curMode;
-                    prevPartyXpSum = curXpSum;
+                    const auto party = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
+                    algol::hooks::ps1::updateAutomapFromSmsRam(machine.ram, automap);
+                    const bool inDungeon = algol::hooks::ps1::isDungeonActive(machine.ram);
+                    const bool inTown = algol::hooks::ps1::isTownActive(machine.ram);
+                    const std::string areaLabel = inDungeon
+                        ? ("Dungeon B" + std::to_string(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1) + "F")
+                        : (inTown ? algol::hooks::ps1::townNameForRam(machine.ram) : "Overworld");
+
+                    if (settings.autosaveEnabled && !machine.rom.empty()) {
+                        const uint8_t curMode = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
+                        uint32_t curXpSum = 0;
+                        for (const auto& m : party.members) if (m.active) curXpSum += m.xp;
+                        const bool overworldNow = (curMode == 0x08u || curMode == 0x09u);
+                        const bool townTransition = (inTown != prevInTown) && (inTown || overworldNow);
+                        const bool dungeonTransition = (inDungeon != prevInDungeon) && (inDungeon || overworldNow);
+                        const bool battleVictory = (prevMode == 0x0Eu && curMode != 0x0Eu && curXpSum > prevPartyXpSum);
+                        if ((townTransition || dungeonTransition || battleVictory) &&
+                            machine.frames >= 120u && (machine.frames - lastAutosaveFrame) >= 180u) {
+                            saveStateToSlot(0, "Auto: " + areaLabel);
+                            lastAutosaveFrame = machine.frames;
+                        }
+                        prevInTown = inTown;
+                        prevInDungeon = inDungeon;
+                        prevMode = curMode;
+                        prevPartyXpSum = curXpSum;
+                    }
+                    const auto mapSnap = automap.snapshot(
+                        algol::hooks::ps1::planetName(planetId),
+                        areaLabel,
+                        static_cast<int32_t>(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1),
+                        inDungeon,
+                        machine.ram[algol::hooks::ps1::addr::kDungeonFacing & 0x1FFFu] & 3u,
+                        algol::hooks::ps1::landmarksForPlanet(planetId),
+                        inTown
+                    );
+                    auto hudSettings = settings;
+                    if (machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] < 0x08u) {
+                        hudSettings.showMaps = false;
+                    }
+                    const auto hud = algol::hud::SegaAgesHudRenderer::buildFrame(win.width(), win.height(), hudSettings, party, mapSnap);
+                    win.presentGame(styled.width, styled.height, styled.pixels, hud, hudSettings);
+                } else {
+                    // Phantasy Star II / Phantasy Star IV (Mega Drive Static Recomp Runtime)
+                    auto& md = activeMd();
+                    md.applySoundMode(settings.soundMode);
+                    md.widescreen16x9 = (settings.aspectRatio == algol::core::AspectRatio::Ratio16x9);
+                    md.input.setMask(win.pollInputMask() | joyMask);
+                    if (!md.rom.empty()) {
+                        md.runFrame(layers);
+                        if (activeGame == algol::core::GameId::PS2) {
+                            ps2RewardScaler.update(md.ram, settings);
+                        } else {
+                            ps4RewardScaler.update(md.ram, settings);
+                        }
+                        md.audio.mixFrame(audioFrameBuf);
+                        audioOut.submitFrame(audioFrameBuf);
+                    } else {
+                        layers.resize(320, 224);
+                    }
+
+                    // Apply all non-style visual options (Scanlines, Sharpen, 4:3 / 16:9); graphic styles deferred for MD
+                    auto renderSettings = settings;
+                    renderSettings.graphicStyle = algol::core::GraphicStyle::Original;
+                    const auto styled = algol::graphics::StylePipeline::renderFrameHd(layers, renderSettings, algol::graphics::AlgolPlanet::Motavia);
+
+                    const auto party = (activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::readPartyFromMdRam(md.ram)
+                        : algol::hooks::ps4::readPartyFromMdRam(md.ram);
+                    const uint8_t planetId = (activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::planetForMapId(md.ram[algol::hooks::ps2::addr::kMapId])
+                        : algol::hooks::ps4::planetForMapId(md.ram[algol::hooks::ps4::addr::kMapId]);
+                    if (activeGame == algol::core::GameId::PS2) {
+                        algol::hooks::ps2::updateAutomapFromMdRam(md.ram, automap);
+                    } else {
+                        algol::hooks::ps4::updateAutomapFromMdRam(md.ram, automap);
+                    }
+                    const std::string pName = (activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::planetName(planetId)
+                        : algol::hooks::ps4::planetName(planetId);
+                    const std::string areaLabel = (activeGame == algol::core::GameId::PS2)
+                        ? "Motavia (PS2)"
+                        : "Motavia (PS4)";
+
+                    if (settings.autosaveEnabled && !md.rom.empty()) {
+                        uint32_t curXpSum = 0;
+                        for (const auto& m : party.members) if (m.active) curXpSum += m.xp;
+                        if (curXpSum > prevPartyXpSum && md.frames >= 120u && (md.frames - lastAutosaveFrame) >= 180u) {
+                            saveStateToSlot(0, "Auto: " + areaLabel);
+                            lastAutosaveFrame = md.frames;
+                        }
+                        prevPartyXpSum = curXpSum;
+                    }
+
+                    const auto lms = (activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::landmarksForPlanet(planetId)
+                        : algol::hooks::ps4::landmarksForPlanet(planetId);
+                    const auto mapSnap = automap.snapshot(pName, areaLabel, 1, false, 0, lms, false);
+                    const auto hud = algol::hud::SegaAgesHudRenderer::buildFrame(win.width(), win.height(), settings, party, mapSnap);
+                    win.presentGame(styled.width, styled.height, styled.pixels, hud, settings);
                 }
-                const auto mapSnap = automap.snapshot(
-                    algol::hooks::ps1::planetName(planetId),
-                    areaLabel,
-                    static_cast<int32_t>(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1),
-                    inDungeon,
-                    machine.ram[algol::hooks::ps1::addr::kDungeonFacing & 0x1FFFu] & 3u,
-                    algol::hooks::ps1::landmarksForPlanet(planetId),
-                    inTown
-                );
-                auto hudSettings = settings;
-                if (machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] < 0x08u) {
-                    hudSettings.showMaps = false;
-                }
-                const auto hud = algol::hud::SegaAgesHudRenderer::buildFrame(win.width(), win.height(), hudSettings, party, mapSnap);
-                win.presentGame(styled.width, styled.height, styled.pixels, hud, hudSettings);
             }
         }
 
@@ -863,22 +1180,37 @@ int main(int argc, char** argv) {
                 }
                 const uint8_t mapIdNow = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
                 const uint8_t pIdNow = algol::hooks::ps1::planetForMapId(mapIdNow);
-                const bool inDngNow = algol::hooks::ps1::isDungeonActive(machine.ram);
-                const bool inTwnNow = algol::hooks::ps1::isTownActive(machine.ram);
+                const bool inDngNow = (activeGame == algol::core::GameId::PS1) && algol::hooks::ps1::isDungeonActive(machine.ram);
+                const bool inTwnNow = (activeGame == algol::core::GameId::PS1) && algol::hooks::ps1::isTownActive(machine.ram);
                 uint8_t ox = 0, oy = 0;
                 algol::hooks::ps1::readOverworldTilePos(machine.ram, ox, oy);
-                const auto pNow = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
-                const std::string areaNow = inDngNow
-                    ? ("Dungeon B" + std::to_string(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1) + "F")
-                    : (inTwnNow ? algol::hooks::ps1::townNameForRam(machine.ram) : "Overworld");
+                const auto pNow = (activeGame == algol::core::GameId::PS1)
+                    ? algol::hooks::ps1::readPartyFromSmsRam(machine.ram)
+                    : ((activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::readPartyFromMdRam(mdPs2.ram)
+                        : algol::hooks::ps4::readPartyFromMdRam(mdPs4.ram));
+                const std::string planetStrNow = (activeGame == algol::core::GameId::PS1)
+                    ? algol::hooks::ps1::planetName(pIdNow)
+                    : ((activeGame == algol::core::GameId::PS2)
+                        ? algol::hooks::ps2::planetName(algol::hooks::ps2::planetForMapId(mdPs2.ram[algol::hooks::ps2::addr::kMapId]))
+                        : algol::hooks::ps4::planetName(algol::hooks::ps4::planetForMapId(mdPs4.ram[algol::hooks::ps4::addr::kMapId])));
+                const std::string areaNow = (activeGame != algol::core::GameId::PS1)
+                    ? (activeGame == algol::core::GameId::PS2 ? "Motavia (PS2)" : "Motavia (PS4)")
+                    : (inDngNow
+                        ? ("Dungeon B" + std::to_string(machine.ram[algol::hooks::ps1::addr::kDungeonFloor & 0x1FFFu] + 1) + "F")
+                        : (inTwnNow ? algol::hooks::ps1::townNameForRam(machine.ram) : "Overworld"));
                 const uint8_t gmNow = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
                 const uint8_t dPos = machine.ram[algol::hooks::ps1::addr::kDungeonPosYX & 0x1FFFu];
                 const uint16_t sxNow = static_cast<uint16_t>(machine.ram[algol::hooks::ps1::addr::kOverworldScrollX & 0x1FFFu] | (static_cast<uint16_t>(machine.ram[(algol::hooks::ps1::addr::kOverworldScrollX + 1u) & 0x1FFFu]) << 8));
                 const uint16_t syNow = static_cast<uint16_t>(machine.ram[algol::hooks::ps1::addr::kOverworldScrollY & 0x1FFFu] | (static_cast<uint16_t>(machine.ram[(algol::hooks::ps1::addr::kOverworldScrollY + 1u) & 0x1FFFu]) << 8));
                 std::cout << "QA_STATE|{\"screen\":\"" << screenName(screen)
-                          << "\",\"cursor\":" << activeCursorFor()
+                          << "\",\"activeGame\":\"" << gameIdCode(activeGame)
+                          << "\",\"mdPc\":" << (activeGame == algol::core::GameId::PS1 ? 0u : activeMd().pc)
+                          << ",\"frameW\":" << layers.width
+                          << ",\"frameH\":" << layers.height
+                          << ",\"cursor\":" << activeCursorFor()
                           << ",\"gameMode\":" << static_cast<int>(gmNow)
-                          << ",\"planet\":\"" << algol::hooks::ps1::planetName(pIdNow)
+                          << ",\"planet\":\"" << planetStrNow
                           << "\",\"area\":\"" << areaNow
                           << "\",\"inTown\":" << (inTwnNow ? "true" : "false")
                           << ",\"inDungeon\":" << (inDngNow ? "true" : "false")

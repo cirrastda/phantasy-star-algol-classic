@@ -49,12 +49,23 @@ Every QA validation run MUST verify the game against these exact baselines. Any 
 - **Battle Rewards**: `0x2925` Z80 hook scales Mesetas before victory dialog & `AddMesetas` without double-multiplying.
 
 ## 7. Save / Load / Autosave & Menus
-- **Splash & Navigation**: Splash screen on startup; `ESC` / `START` opens Pause Overlay; "Voltar ao Menu Principal" stops the active game session cleanly.
-- **Start Menu**: `Continuar Jogo` only appears when a save exists; `Carregar Jogo` lists Autosave + 20 manual slots without developer explanations.
+- **Producer Logos & Splash**: Producer logos sequence (`assets/logos/cirrastec.png` -> `canaldodudu.png` -> `cirrasretrogames.png`) on `#000000` plays before the title Splash screen on startup; `ESC` (keyboard) and `Select / Share / Back` (joystick `OpenMenu`) open/close the Algol Pause/Options Overlay across all 3 games, while `Start` maps natively to **Master System PAUSE (NMI `0x0066`)** in PS1 and **Mega Drive Start** in PS2/PS4; "Voltar ao Menu Principal" stops the active game session cleanly.
+- **Start Menu**: `Continuar Jogo` only appears when a save exists for the active game (`PS1`/`PS2`/`PS4`); `Carregar Jogo` lists Autosave + 20 manual slots independently per game.
 - **Overwrite Confirmation**: Saving to an already-occupied manual slot MUST prompt `SOBRESCREVER SAVE?` (defaulting to `Não, Cancelar`).
 - **Location Accuracy**: `townNameForRam` must report `"Camineet"` in Camineet (not `"Eppi"` or `"Baya Malay"`).
 - **Localization**: `pt-BR`, `en-US`, `ja-JP` UI & ROM overlay tables synchronized.
 
-## 8. ROM & Repository Hygiene
+## 8. Phantasy Star II & Phantasy Star IV (Mega Drive Static Recomp)
+- **ROM Ingestion & Recomp**: `ps2_pt_br.bin` (and regional variants) and `ps4_pt_br.bin` load cleanly into `MdMachine` (Motorola 68000 + YM7101 VDP + YM2612 OPN2 FM + SN76489 PSG).
+- **Boot, Rendering & 60 FPS**: Both PS2 and PS4 boot to real non-black rendered Mega Drive graphics (`320×224` H40 in 4:3) at `< 16.666 ms/frame` with active PCM audio (`max_pcm > 0`).
+- **True 16:9 Widescreen**: Both PS2 and PS4 render unstretched `398×224` widescreen in 16:9 mode with floating translucent Automap when `Show Maps = Yes`.
+- **All Non-Style Options Applied**: `Scanlines`, `Sharpen`, `4:3` (with right sidebar HUD) / `16:9`, `Show Maps`, `XP Multiplier` & `Meseta Multiplier` (`0.5x`..`4x`, guarded with `wasGameplayActive_` > 60f warmup so New Game starting Mesetas `200`/`500` and Alys's initial `2457` EXP are never multiplied), `Language`, `Sound Mode`, `Pause Menu`, per-game `Save/Load Slots` + `Overwrite Confirm` + `Autosave`, and `Gamepad + Keyboard` (`Select/Share` opens Algol Menu; `Start` passes through to Mega Drive Start / SMS PAUSE NMI `0x0066`).
+- **Per-Character Sidebar HUD Portraits**: Every playable character in PS1 (4), PS2 (8), and PS4 (11) loads `assets/portrait_<name>.jpg` via dynamic lookup and NEVER falls back to Alis's portrait.
+- **Real End-to-End Playtest & Full 4× Battles**:
+  - **PS2**: Must enter Paseo (`Meseta=200`, `EXP=0`), recruit **Nei** (both Rolf & Nei cards live on sidebar HUD), exit Paseo East Gate to Motavia Overworld, fight a real battle to **full victory**, and verify live `4×` XP & `4×` Meseta deltas (`dXp >= 12`, `dM >= 20`).
+  - **PS4**: Must enter Piata Academy (`Meseta=500`, `Alys EXP=2457`), speak with the Principal, recruit **Hahn** (all 3 cards **Alys + Chaz + Hahn** live on sidebar HUD), descend into the Academy Basement, fight a real battle to **full victory**, and verify live `4×` XP & `4×` Meseta deltas (`dXp >= 20`, `dM >= 16`).
+- **Graphic Styles Deferred**: PS2 & PS4 currently render with `Original` graphic style while preserving `Scanlines` and `Sharpen` filters until MD graphic style packs are implemented.
+
+## 9. ROM & Repository Hygiene
 - Zero copyrighted ROM bytes tracked in `git`; `.gitignore` blocks `roms/` and `build/`.
-- `npm test` (`33/33`) and `ctest` (`2/2`) pass 100%.
+- `npm test` (`33/33`) and `ctest` (`2/2`, including Mega Drive M68K/VDP/YM2612/Save/Multiplier unit tests) pass 100%.

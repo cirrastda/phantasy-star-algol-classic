@@ -559,6 +559,16 @@ public:
         return cy;
     }
 
+    // Master System console PAUSE button triggers Z80 NMI at 0x0066
+    void triggerPauseNmi() noexcept {
+        if (rom.empty()) return;
+        halted = false;
+        iff2 = iff1;
+        iff1 = false;
+        push16(pc);
+        pc = 0x0066u;
+    }
+
     void runFrame(algol::graphics::VdpFrameLayers& outLayers) {
         constexpr uint32_t kCyclesPerLine = 228u;
         preScaledMesetasThisFrame = false;

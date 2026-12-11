@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "graphics/vdp_layers.hpp"
 #include "hud/hud_renderer.hpp"
@@ -39,12 +40,10 @@ public:
         if (cachedSidebarBmp_) { DeleteObject(cachedSidebarBmp_); cachedSidebarBmp_ = nullptr; }
         if (cachedHudDc_) { DeleteDC(cachedHudDc_); cachedHudDc_ = nullptr; }
         if (cachedHudBmp_) { DeleteObject(cachedHudBmp_); cachedHudBmp_ = nullptr; }
+        for (auto& logo : producerLogos_) logo.reset();
         splashImg_.reset();
         menuBgImg_.reset();
-        portraitAlis_.reset();
-        portraitMyau_.reset();
-        portraitOdin_.reset();
-        portraitNoah_.reset();
+        portraits_.clear();
         if (gdipToken_) {
             Gdiplus::GdiplusShutdown(gdipToken_);
             gdipToken_ = 0;
@@ -115,7 +114,8 @@ public:
         if (down(VK_DOWN)  || down('S')) mask |= algol::input::Down;
         if (down(VK_LEFT)  || down('A')) mask |= algol::input::Left;
         if (down(VK_RIGHT) || down('D')) mask |= algol::input::Right;
-        if (down('Z') || down(VK_RETURN) || down(VK_SPACE)) mask |= algol::input::ActionA;
+        if (down('Z') || down(VK_SPACE))  mask |= algol::input::ActionA;
+        if (down(VK_RETURN))              mask |= algol::input::ActionA | algol::input::Start;
         if (down('X') || down(VK_BACK))   mask |= algol::input::ActionB;
         if (down('C'))                    mask |= algol::input::ActionC;
         if (down('P'))                    mask |= algol::input::Start;
@@ -142,6 +142,45 @@ public:
 
     void setTitle(const wchar_t* title) noexcept {
         if (hwnd_) SetWindowTextW(hwnd_, title);
+    }
+
+    // Producer Logos Splash Sequence (matching ../diguinho-run: Cirrastec -> Canal do Dudu -> Cirras Retro Games)
+    void presentProducerLogo(int logoIdx, float progress01) {
+        HDC hdc = beginBackbuffer();
+        if (!hdc) return;
+
+        RECT full{ 0, 0, width_, height_ };
+        fillSolid(hdc, full, RGB(0, 0, 0));
+
+        Gdiplus::Graphics g(hdc);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+
+        Gdiplus::Image* img = (logoIdx >= 0 && logoIdx < 3) ? producerLogos_[static_cast<size_t>(logoIdx)].get() : nullptr;
+        if (img && img->GetLastStatus() == Gdiplus::Ok) {
+            const float iw = static_cast<float>(img->GetWidth());
+            const float ih = static_cast<float>(img->GetHeight());
+            const float maxW = static_cast<float>(width_) * 0.45f;
+            const float maxH = static_cast<float>(height_) * 0.50f;
+            const float scale = std::min(maxW / std::max(1.0f, iw), maxH / std::max(1.0f, ih));
+            const int dw = static_cast<int>(iw * scale);
+            const int dh = static_cast<int>(ih * scale);
+            const int dx = (width_ - dw) / 2;
+            const int dy = (height_ - dh) / 2;
+            g.DrawImage(img, dx, dy, dw, dh);
+        }
+
+        // Smooth fade-in (0..0.22 = 1.0s), hold (0.22..0.78 = 2.5s), fade-out (0.78..1.0 = 1.0s)
+        float darkness = 0.0f;
+        if (progress01 < 0.22f) darkness = 1.0f - (progress01 / 0.22f);
+        else if (progress01 > 0.78f) darkness = (progress01 - 0.78f) / 0.22f;
+
+        if (darkness > 0.01f) {
+            const BYTE alpha = static_cast<BYTE>(std::clamp(darkness, 0.0f, 1.0f) * 255.0f);
+            Gdiplus::SolidBrush fadeBr(Gdiplus::Color(alpha, 0, 0, 0));
+            g.FillRectangle(&fadeBr, 0, 0, width_, height_);
+        }
+
+        flushBackbuffer();
     }
 
     // Animated Splash Screen (inspired by diguinho-run startup splash)
@@ -551,12 +590,10 @@ public:
 
 private:
     ULONG_PTR gdipToken_ = 0;
+    std::array<std::unique_ptr<Gdiplus::Image>, 3> producerLogos_{};
     std::unique_ptr<Gdiplus::Image> splashImg_{};
     std::unique_ptr<Gdiplus::Image> menuBgImg_{};
-    std::unique_ptr<Gdiplus::Image> portraitAlis_{};
-    std::unique_ptr<Gdiplus::Image> portraitMyau_{};
-    std::unique_ptr<Gdiplus::Image> portraitOdin_{};
-    std::unique_ptr<Gdiplus::Image> portraitNoah_{};
+    std::unordered_map<std::string, std::unique_ptr<Gdiplus::Image>> portraits_{};
 
     HDC cachedSidebarDc_ = nullptr;
     HBITMAP cachedSidebarBmp_ = nullptr;
@@ -615,21 +652,42 @@ private:
     }
 
     void loadArtAssets() {
+        static constexpr const wchar_t* kLogoFiles[3] = {
+            L"logos/cirrastec.png",
+            L"logos/canaldodudu.png",
+            L"logos/cirrasretrogames.png"
+        };
+        for (size_t i = 0; i < 3; ++i) {
+            const auto lp = findAssetPath(kLogoFiles[i]);
+            if (!lp.empty()) producerLogos_[i] = std::make_unique<Gdiplus::Image>(lp.c_str());
+        }
         const auto sp = findAssetPath(L"splash_algol.jpg");
         if (!sp.empty()) splashImg_ = std::make_unique<Gdiplus::Image>(sp.c_str());
         const auto mb = findAssetPath(L"menu_bg_algol.jpg");
         if (!mb.empty()) menuBgImg_ = std::make_unique<Gdiplus::Image>(mb.c_str());
-        portraitAlis_ = loadScaledPortrait(findAssetPath(L"portrait_alis.jpg"), 52);
-        portraitMyau_ = loadScaledPortrait(findAssetPath(L"portrait_myau.jpg"), 52);
-        portraitOdin_ = loadScaledPortrait(findAssetPath(L"portrait_odin.jpg"), 52);
-        portraitNoah_ = loadScaledPortrait(findAssetPath(L"portrait_noah.jpg"), 52);
+        static constexpr const char* kPortraitNames[] = {
+            "alis", "myau", "odin", "noah",
+            "rolf", "nei", "rudo", "amy", "hugh", "anna", "kain", "shir",
+            "chaz", "alys", "hahn", "rune", "gryz", "rika", "demi", "wren", "raja", "kyra", "seth"
+        };
+        for (const char* nm : kPortraitNames) {
+            std::wstring rel = L"portrait_";
+            for (const char* p = nm; *p; ++p) rel.push_back(static_cast<wchar_t>(*p));
+            rel += L".jpg";
+            if (auto img = loadScaledPortrait(findAssetPath(rel.c_str()), 52)) {
+                portraits_[nm] = std::move(img);
+            }
+        }
     }
 
     Gdiplus::Image* portraitFor(const std::string& name) const noexcept {
-        if (name == "Myau") return portraitMyau_.get();
-        if (name == "Odin") return portraitOdin_.get();
-        if (name == "Noah") return portraitNoah_.get();
-        return portraitAlis_.get();
+        std::string key;
+        key.reserve(name.size());
+        for (char c : name) {
+            key.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+        }
+        auto it = portraits_.find(key);
+        return (it != portraits_.end()) ? it->second.get() : nullptr;
     }
 
     void drawMenuBackdrop(HDC hdc, Gdiplus::Graphics& g) {
@@ -765,7 +823,23 @@ private:
             if (menuBgImg_ && menuBgImg_->GetLastStatus() == Gdiplus::Ok) {
                 Gdiplus::Graphics bgG(cachedSidebarDc_);
                 bgG.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-                bgG.DrawImage(menuBgImg_.get(), 0, 0, sb.width, sb.height);
+                // Aspect-preserving cover crop (never squish the planet horizontally!)
+                const int imgW = static_cast<int>(menuBgImg_->GetWidth());
+                const int imgH = static_cast<int>(menuBgImg_->GetHeight());
+                int srcW = imgW, srcH = imgH, srcX = 0, srcY = 0;
+                if (imgW > 0 && imgH > 0 && sb.width > 0 && sb.height > 0) {
+                    const double targetAspect = static_cast<double>(sb.width) / static_cast<double>(sb.height);
+                    const double imgAspect = static_cast<double>(imgW) / static_cast<double>(imgH);
+                    if (imgAspect > targetAspect) {
+                        srcW = std::max(1, static_cast<int>(imgH * targetAspect));
+                        srcX = std::max(0, imgW - srcW); // Anchor right where the planet sits, unstretched
+                    } else {
+                        srcH = std::max(1, static_cast<int>(imgW / targetAspect));
+                        srcY = (imgH - srcH) / 2;
+                    }
+                }
+                Gdiplus::Rect dstR(0, 0, sb.width, sb.height);
+                bgG.DrawImage(menuBgImg_.get(), dstR, srcX, srcY, srcW, srcH, Gdiplus::UnitPixel);
                 Gdiplus::SolidBrush tint(Gdiplus::Color(115, 4, 8, 24));
                 bgG.FillRectangle(&tint, 0, 0, sb.width, sb.height);
             } else {

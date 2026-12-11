@@ -146,19 +146,76 @@ public:
 // Yamaha YM2612 OPN2 FM (Mega Drive — Phantasy Star II & IV)
 class Ym2612Fm {
 public:
+    bool enabled = false;
     uint8_t addrPart0 = 0;
     uint8_t addrPart1 = 0;
     std::array<uint8_t, 256> part0Regs{};
     std::array<uint8_t, 256> part1Regs{};
+    std::array<bool, 6> keyOn{};
+    std::array<double, 6> phases{};
+    uint8_t dacSample = 0x80u;
+    bool dacEnabled = false;
     uint64_t writeCount = 0;
 
     void writePort(uint8_t port, uint8_t value) noexcept {
+        enabled = true;
         switch (port & 0x03u) {
             case 0: addrPart0 = value; break;
-            case 1: part0Regs[addrPart0] = value; writeCount++; break;
+            case 1:
+                part0Regs[addrPart0] = value;
+                writeCount++;
+                if (addrPart0 == 0x2Au) {
+                    dacSample = value;
+                } else if (addrPart0 == 0x2Bu) {
+                    dacEnabled = (value & 0x80u) != 0u;
+                } else if (addrPart0 == 0x28u) {
+                    const uint8_t rawCh = value & 0x07u;
+                    int ch = -1;
+                    if (rawCh <= 2u) ch = rawCh;
+                    else if (rawCh >= 4u && rawCh <= 6u) ch = rawCh - 1;
+                    if (ch >= 0 && ch < 6) {
+                        keyOn[static_cast<size_t>(ch)] = (value & 0xF0u) != 0u;
+                    }
+                }
+                break;
             case 2: addrPart1 = value; break;
-            case 3: part1Regs[addrPart1] = value; writeCount++; break;
+            case 3:
+                part1Regs[addrPart1] = value;
+                writeCount++;
+                break;
         }
+    }
+
+    int32_t stepSample(uint32_t sampleRate) noexcept {
+        if (!enabled || writeCount == 0) return 0;
+        constexpr double kTwoPi = 6.283185307179586;
+        int32_t sum = 0;
+        for (int ch = 0; ch < 6; ++ch) {
+            if (ch == 5 && dacEnabled) {
+                sum += (static_cast<int32_t>(dacSample) - 128) * 28;
+                continue;
+            }
+            if (!keyOn[static_cast<size_t>(ch)]) continue;
+            const auto& regs = (ch < 3) ? part0Regs : part1Regs;
+            const int localCh = ch % 3;
+            const uint8_t lo = regs[0xA0 + localCh];
+            const uint8_t hi = regs[0xA4 + localCh];
+            const uint16_t fnum = static_cast<uint16_t>(lo | ((hi & 0x07u) << 8));
+            const uint8_t block = static_cast<uint8_t>((hi >> 3) & 0x07u);
+            if (fnum == 0u) continue;
+            // OPN2 frequency = fnum * 53267 * 2^(block - 20)
+            const double freq = static_cast<double>(fnum) * 53267.0 * std::ldexp(1.0, static_cast<int>(block) - 20);
+            if (freq < 20.0 || freq > 18000.0) continue;
+            phases[static_cast<size_t>(ch)] += (kTwoPi * freq) / static_cast<double>(sampleRate);
+            if (phases[static_cast<size_t>(ch)] >= kTwoPi) phases[static_cast<size_t>(ch)] -= kTwoPi;
+            // Read operator 4 total level (0x4C + localCh) for approximate channel volume
+            const uint8_t tl = regs[0x4C + localCh] & 0x7Fu;
+            const double amp = (tl >= 96u) ? 0.0 : (2400.0 * std::pow(2.0, -static_cast<double>(tl) / 16.0));
+            const double mod = 0.75 * std::sin(phases[static_cast<size_t>(ch)] * 2.0);
+            const double car = std::sin(phases[static_cast<size_t>(ch)] + mod);
+            sum += static_cast<int32_t>(car * amp);
+        }
+        return sum;
     }
 };
 
@@ -175,13 +232,15 @@ struct AudioEngine {
         constexpr size_t kSamplesPerFrame = kSampleRate / 60u;
         stereoOut.resize(kSamplesPerFrame * 2u);
 
-        const bool allowPsg = (soundMode != algol::core::SoundMode::AlwaysFm) || !ym2413.enabled || ym2413.writeCount == 0;
-        const bool allowFm  = (soundMode != algol::core::SoundMode::AlwaysPsg) && ym2413.enabled;
+        const bool allowPsg = (soundMode != algol::core::SoundMode::AlwaysFm) || (!ym2413.enabled && !ym2612.enabled) || (ym2413.writeCount == 0 && ym2612.writeCount == 0);
+        const bool allowFm2413 = (soundMode != algol::core::SoundMode::AlwaysPsg) && ym2413.enabled;
+        const bool allowFm2612 = (soundMode != algol::core::SoundMode::AlwaysPsg) && ym2612.enabled;
 
         for (size_t i = 0; i < kSamplesPerFrame; ++i) {
             int32_t sample = 0;
             if (allowPsg) sample += psg.stepSample(kSampleRate);
-            if (allowFm)  sample += ym2413.stepSample(kSampleRate);
+            if (allowFm2413) sample += ym2413.stepSample(kSampleRate);
+            if (allowFm2612) sample += ym2612.stepSample(kSampleRate);
             sample = static_cast<int32_t>(sample * masterVolume);
             const int16_t clamped = static_cast<int16_t>(std::clamp(sample, -32767, 32767));
             stereoOut[i * 2u] = clamped;

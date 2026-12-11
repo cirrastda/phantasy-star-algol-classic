@@ -85,8 +85,9 @@ private:
             if (b & 0x1000u) mask |= ActionA;   // Xbox A
             if (b & 0x2000u) mask |= ActionB;   // Xbox B
             if (b & 0x4000u) mask |= ActionC;   // Xbox X
-            if (b & 0x0010u) mask |= Start;     // Start
-            if (b & 0x0020u) mask |= ToggleMap; // Back / Select
+            if (b & 0x0010u) mask |= Start;     // Start / Options (MD Start or SMS PAUSE)
+            if (b & 0x0020u) mask |= OpenMenu;  // Back / Select / Share (equivalent to ESC -> Algol Menu)
+            if (b & 0x0300u) mask |= ToggleMap; // LB / RB -> Automap toggle
         }
         return mask;
     }
@@ -117,12 +118,13 @@ private:
                 if (pov >= 22500u && pov <= 31500u) mask |= Left;
             }
 
-            // Standard Gamepad button indices (matching diguinho-run: 0=A, 1=B, 2=X, 8=Select, 9=Start)
+            // Standard Gamepad button indices (0=A, 1=B, 2=X, 4/5=L1/R1, 8=Select/Share, 9=Start/Options)
             if (ji.dwButtons & (1u << 0)) mask |= ActionA;
             if (ji.dwButtons & (1u << 1)) mask |= ActionB;
             if (ji.dwButtons & (1u << 2)) mask |= ActionC;
-            if (ji.dwButtons & (1u << 8)) mask |= ToggleMap;
-            if (ji.dwButtons & (1u << 9)) mask |= Start;
+            if (ji.dwButtons & ((1u << 4) | (1u << 5))) mask |= ToggleMap;
+            if (ji.dwButtons & (1u << 8)) mask |= OpenMenu; // Select / Share -> Algol Pause/Options Menu (ESC)
+            if (ji.dwButtons & (1u << 9)) mask |= Start;    // Start / Options -> MD Start / SMS PAUSE
         }
         return mask;
     }

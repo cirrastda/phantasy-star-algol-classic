@@ -17,7 +17,10 @@
 #include "ui/main_menu.hpp"
 #include "ui/in_game_menu.hpp"
 #include "recomp_runtime/sms_machine.hpp"
+#include "recomp_runtime/md_machine.hpp"
 #include "hooks/ps1_ram_map.hpp"
+#include "hooks/ps2_ram_map.hpp"
+#include "hooks/ps4_ram_map.hpp"
 #include "hooks/game_ram_hooks.hpp"
 #include "hud/hud_renderer.hpp"
 #include "i18n/translation_overlay.hpp"
@@ -26,7 +29,10 @@
 #include "ui/main_menu.hpp"
 #include "ui/in_game_menu.hpp"
 #include "recomp_runtime/sms_machine.hpp"
+#include "recomp_runtime/md_machine.hpp"
 #include "hooks/ps1_ram_map.hpp"
+#include "hooks/ps2_ram_map.hpp"
+#include "hooks/ps4_ram_map.hpp"
 
 int main() {
     using namespace algol::core;
@@ -381,6 +387,74 @@ int main() {
     aud.mixFrame(pcmOut);
     for (int16_t s : pcmOut) assert(s == 0);
 
-    std::cout << "[C++ Tests] All Algol Phases 0-6.1b tests passed!\n";
+    // 18. Mega Drive (PS2/PS4) YM2612 FM, MdVdpRenderer (4:3 & 16:9), MdMachine M68K & Save/Load, PS2/PS4 Reward Scalers
+    {
+        algol::audio::AudioEngine mdAud{};
+        mdAud.ym2612.enabled = true;
+        mdAud.ym2612.writePort(0, 0xA4u); mdAud.ym2612.writePort(1, 0x22u); // Block 4 + Fnum hi
+        mdAud.ym2612.writePort(0, 0xA0u); mdAud.ym2612.writePort(1, 0x69u); // Fnum lo
+        mdAud.ym2612.writePort(0, 0x28u); mdAud.ym2612.writePort(1, 0xF0u); // Key-on ch0 all ops
+        mdAud.mixFrame(pcmOut);
+        int16_t mdMin = 0, mdMax = 0;
+        for (int16_t s : pcmOut) { mdMin = std::min(mdMin, s); mdMax = std::max(mdMax, s); }
+        assert(mdMin < -200 && mdMax > 200);
+
+        // Synthetic 68000 ROM: SSP=0x00FFFE00, PC=0x00000200 -> MOVEQ #$42, D0; MOVE.B D0, ($FFFF0000).L; STOP #$2700
+        std::vector<uint8_t> synthMd(1024u, 0u);
+        synthMd[0] = 0x00; synthMd[1] = 0xFF; synthMd[2] = 0xFE; synthMd[3] = 0x00;
+        synthMd[4] = 0x00; synthMd[5] = 0x00; synthMd[6] = 0x02; synthMd[7] = 0x00;
+        synthMd[0x200] = 0x70; synthMd[0x201] = 0x42;
+        synthMd[0x202] = 0x13; synthMd[0x203] = 0xC0;
+        synthMd[0x204] = 0x00; synthMd[0x205] = 0xFF; synthMd[0x206] = 0x00; synthMd[0x207] = 0x00;
+        synthMd[0x208] = 0x4E; synthMd[0x209] = 0x72; synthMd[0x20A] = 0x27; synthMd[0x20B] = 0x00;
+
+        algol::runtime::MdMachine md{};
+        md.loadRom(synthMd);
+        algol::graphics::VdpFrameLayers mdLayers{};
+        md.runFrame(mdLayers);
+        assert(md.ram[0] == 0x42u && mdLayers.width == 320u && mdLayers.height == 224u);
+
+        // 16:9 widescreen unstretched (398x224)
+        md.widescreen16x9 = true;
+        md.runFrame(mdLayers);
+        assert(mdLayers.width == 398u && mdLayers.height == 224u);
+
+        // Save/Load state roundtrip
+        const auto saved = md.saveState();
+        md.ram[0] = 0x00u;
+        assert(md.loadState(saved) && md.ram[0] == 0x42u);
+
+        // PS2 & PS4 Reward Scalers (4x)
+        std::array<uint8_t, 65536> ps2Ram{};
+        ps2Ram[algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffMaxHp + 1u] = 38u;
+        ps2Ram[algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffLevel] = 1u;
+        algol::hooks::ps2::writeBe32(ps2Ram, algol::hooks::ps2::addr::kMesetas, 100u);
+        algol::hooks::ps2::Ps2LiveRewardScaler ps2Sc{};
+        UserSettings mdMult{};
+        mdMult.xpMultiplier = 4.0;
+        mdMult.mesetaMultiplier = 4.0;
+        ps2Sc.reset(ps2Ram);
+        ps2Sc.forceWarmupForTest();
+        algol::hooks::ps2::writeBe32(ps2Ram, algol::hooks::ps2::addr::kMesetas, 120u);
+        algol::hooks::ps2::writeBe32(ps2Ram, algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffXp, 10u);
+        ps2Sc.update(ps2Ram, mdMult);
+        assert(algol::hooks::ps2::readBe32(ps2Ram, algol::hooks::ps2::addr::kMesetas) == 180u);
+        assert(algol::hooks::ps2::readBe32(ps2Ram, algol::hooks::ps2::addr::kCharBase + algol::hooks::ps2::addr::kOffXp) == 40u);
+
+        std::array<uint8_t, 65536> ps4Ram{};
+        ps4Ram[algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffMaxHp + 1u] = 42u;
+        ps4Ram[algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffLevel] = 1u;
+        algol::hooks::ps4::writeBe32(ps4Ram, algol::hooks::ps4::addr::kMesetas, 50u);
+        algol::hooks::ps4::Ps4LiveRewardScaler ps4Sc{};
+        ps4Sc.reset(ps4Ram);
+        ps4Sc.forceWarmupForTest();
+        algol::hooks::ps4::writeBe32(ps4Ram, algol::hooks::ps4::addr::kMesetas, 60u);
+        algol::hooks::ps4::writeBe32(ps4Ram, algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffXp, 25u);
+        ps4Sc.update(ps4Ram, mdMult);
+        assert(algol::hooks::ps4::readBe32(ps4Ram, algol::hooks::ps4::addr::kMesetas) == 90u);
+        assert(algol::hooks::ps4::readBe32(ps4Ram, algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffXp) == 100u);
+    }
+
+    std::cout << "[C++ Tests] All Algol Phases 0-6.3 (PS1 + PS2 + PS4) tests passed!\n";
     return 0;
 }

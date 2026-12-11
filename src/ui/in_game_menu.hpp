@@ -8,6 +8,7 @@
 namespace algol::ui {
 
 enum class AppScreenState : uint8_t {
+    ProducerLogos,
     SplashScreen,
     MainMenu,
     OptionsMenu,

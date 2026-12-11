@@ -171,6 +171,12 @@ public:
         }
     }
 
+    struct WideEntry { uint16_t entry = 0xFFFFu; uint8_t subX = 0; uint8_t subY = 0; };
+    static std::vector<WideEntry>& wideEntriesBuf() {
+        static thread_local std::vector<WideEntry> buf;
+        return buf;
+    }
+
     // True 16:9 Widescreen Mode 4 Renderer (342x192: 43px left + 256px center + 43px right, ZERO stretching).
     // Uses the 32x24 metatile buffer (0xCC00..0xCFFF) to draw real off-screen Overworld/Town terrain on the sides,
     // and extends 3D dungeon walls or backdrop cleanly for non-tilemap scenes.
@@ -191,6 +197,8 @@ public:
         if (out.width != kWideW || out.height != kH) {
             out.resize(kWideW, kH);
         }
+        auto& weBuf = wideEntriesBuf();
+        weBuf.assign(kWideW * kH, WideEntry{});
 
         const bool displayOn = (vdp.regs[1] & 0x40u) != 0u;
         const Rgba8 bg = SmsVdp::decodeSmsColor(vdp.cram[(16u + (vdp.regs[7] & 0x0Fu)) & 0x1Fu]);
@@ -246,12 +254,17 @@ public:
             const int32_t topLeftCol = static_cast<int32_t>((px16 & 0xFFu) >> 4);
             const int32_t topLeftRow = ((py16 & 0xFFu) >= 0xC0u) ? 0 : static_cast<int32_t>((py16 & 0xFFu) >> 4);
 
-            auto readMetatile = [&](int32_t col, int32_t row) -> uint8_t {
-                const int32_t cc = std::clamp(col, 0, 31);
-                const int32_t rr = std::clamp(row, 0, 23);
-                const int32_t chunkIdx = ((rr >= 12) ? 2 : 0) + ((cc >= 16) ? 1 : 0);
-                const int32_t subX = cc & 15;
-                const int32_t subY = (rr >= 12) ? (rr - 12) : rr;
+            const bool isTownMap = (mapId >= 0x04u && mapId <= 0x14u);
+            const int32_t maxCols = isTownMap ? 24 : 32;
+            auto readMetatile = [&](int32_t col, int32_t row, bool* outOfBounds = nullptr) -> uint8_t {
+                if (col < 0 || col >= maxCols || row < 0 || row >= 24) {
+                    if (outOfBounds) *outOfBounds = true;
+                    return 0xFFu;
+                }
+                if (outOfBounds) *outOfBounds = false;
+                const int32_t chunkIdx = ((row >= 12) ? 2 : 0) + ((col >= 16) ? 1 : 0);
+                const int32_t subX = col & 15;
+                const int32_t subY = (row >= 12) ? (row - 12) : row;
                 return ram[(0xCC00u + chunkIdx * 256 + subY * 16 + subX) & 0x1FFFu];
             };
 
@@ -321,18 +334,23 @@ public:
                     const int32_t worldX = wx + finePx;
                     const int32_t mCol = topLeftCol + (worldX >> 4);
                     const uint32_t subX = static_cast<uint32_t>(worldX & 15);
-                    const uint8_t mId = readMetatile(mCol, mRow);
-                    const bool validMeta = (mId != 0xADu) && cache.tiles[mId].valid;
+                    bool oob = false;
+                    const uint8_t mId = (isTownMap && topLeftCol <= 3 && mCol >= 17)
+                        ? ((oob = true), 0xFFu)
+                        : readMetatile(mCol, mRow, &oob);
+                    const bool validMeta = !oob && (mId != 0xADu) && cache.tiles[mId].valid;
                     const auto* ce = validMeta
                         ? &cache.tiles[mId]
-                        : (hasFallback && cache.tiles[fallbackMetatile].valid ? &cache.tiles[fallbackMetatile] : nullptr);
+                        : (!oob && hasFallback && cache.tiles[fallbackMetatile].valid ? &cache.tiles[fallbackMetatile] : nullptr);
 
                     Rgba8 c = bg;
+                    const size_t dstIdx = dstRow + static_cast<size_t>(wx + static_cast<int32_t>(kSidePad));
                     if (ce) {
                         const uint32_t qIdx = ((subY >= 8u) ? 2u : 0u) + ((subX >= 8u) ? 1u : 0u);
-                        c = sampleTilePixel(ce->entries[qIdx], subX & 7u, subY & 7u);
+                        const uint16_t ent = ce->entries[qIdx];
+                        c = sampleTilePixel(ent, subX & 7u, subY & 7u);
+                        weBuf[dstIdx] = WideEntry{ ent, static_cast<uint8_t>(subX & 7u), static_cast<uint8_t>(subY & 7u) };
                     }
-                    const size_t dstIdx = dstRow + static_cast<size_t>(wx + static_cast<int32_t>(kSidePad));
                     out.planeA[dstIdx] = c;
                     out.composited[dstIdx] = c;
                 }
@@ -381,7 +399,9 @@ public:
         algol::core::GraphicStyle style,
         bool isSprite,
         bool pal1,
-        bool forceGeneric = false
+        bool forceGeneric = false,
+        bool isTownScene = true,
+        bool allowUiText = true
     ) noexcept {
         TileAsset16 out{};
         out.flags = isSprite ? 0x02u : 0x01u; // Full 24-bit RGBA8
@@ -397,11 +417,13 @@ public:
         }
         // Classify tile material from its 64 pixels using active CRAM (BG pal0/pal1 or Sprite pal1)
         int cntGreen = 0, cntPureNeonG = 0, cntGray = 0, cntWhite = 0, cntBlue = 0, cntWarm = 0, cntDark = 0;
+        int cntPerIdx[16]{};
         uint16_t colorMask = 0;
         const uint8_t palBase = (isSprite || pal1) ? 16u : 0u;
         for (int i = 0; i < 64; ++i) {
             const uint8_t ci = idx8[i];
             if (isSprite && ci == 0u) continue;
+            cntPerIdx[ci & 0x0Fu]++;
             colorMask |= static_cast<uint16_t>(1u << (ci & 0x0Fu));
             const Rgba8 c = SmsVdp::decodeSmsColor(cram[palBase + ci] & 0x3Fu);
             if (c.r < 32 && c.g < 32 && c.b < 32) cntDark++;
@@ -416,8 +438,11 @@ public:
             else if (c.b > c.r + 40 && c.b > c.g + 20) cntBlue++;
             else if (c.r > c.b + 40) cntWarm++;
         }
-        int distinctColors = 0;
-        for (int b = 0; b < 16; ++b) if (colorMask & (1u << b)) distinctColors++;
+        int distinctColors = 0, maxColorCount = 0;
+        for (int b = 0; b < 16; ++b) {
+            if (colorMask & (1u << b)) distinctColors++;
+            if (cntPerIdx[b] > maxColorCount) maxColorCount = cntPerIdx[b];
+        }
         bool hasVertDetail = false;
         for (int y = 0; y < 8 && !hasVertDetail; ++y) {
             for (int x = 1; x < 8; ++x) {
@@ -428,26 +453,47 @@ public:
         enum class Mat { Generic, UiText, Grass, Foliage, Masonry, CityWall, Water, WarmBuilding, Sprite };
         Mat mat = Mat::Generic;
         if (isSprite) mat = Mat::Sprite;
-        else if ((cntDark >= 48 && cntGreen == 0 && cntWarm == 0) ||
-                 (distinctColors <= 3 && cntDark >= 16 && cntGreen == 0 && cntWarm == 0 && cntGray >= 4)) mat = Mat::UiText;
+        else if (allowUiText && cntGreen == 0 && cntWarm == 0 && cntBlue == 0 &&
+                 ((cntDark >= 48 && cntWhite >= 2) ||
+                  (distinctColors <= 3 && cntDark >= 24 && cntWhite >= 4))) mat = Mat::UiText;
         else if (forceGeneric) mat = Mat::Generic;
-        else if (distinctColors == 1 && cntGreen >= 62 && cntDark == 0 && cntWarm == 0 && cntGray == 0) mat = Mat::Grass;
+        else if (distinctColors <= 2 && cntGreen >= 62 && cntDark == 0 && cntWarm == 0 && cntGray == 0 && maxColorCount >= 52) mat = Mat::Grass;
         else if (cntGreen >= 16 && cntWarm <= 18 && cntBlue <= 4) mat = Mat::Foliage;
         else if (hasVertDetail && cntGray >= 55 && cntDark <= 8 && cntGreen == 0 && cntWarm == 0 && cntBlue == 0) mat = Mat::Masonry;
         else if (cntGray >= 16 && cntBlue >= 6 && cntWarm <= 4 && cntDark <= 24 && cntGreen == 0) mat = Mat::CityWall;
-        else if (cntBlue >= 24 && cntWarm == 0) mat = Mat::Water;
+        else if (cntBlue >= 24 && cntWarm == 0 && !isTownScene) mat = Mat::Water;
         else if (cntWarm >= 4) mat = Mat::WarmBuilding;
 
         if (mat == Mat::UiText) {
-            out.flags = 0x04u; // Sentinel: skip UI/font tiles cleanly
+            // Crisp, noise-free RPG window: classic PS2/PS4 royal blue background + pure white font & borders
+            // Flag 0x03u: unique from normal BG (0x01u), and bit 0x04u is 0 so resolveAssetPixel outputs direct RGBA!
+            out.flags = 0x03u;
+            const Rgba8 winBg = Rgba8{18, 52, 156, 255};
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const uint8_t ci = idx8[y * 8 + x];
+                    const Rgba8 c = SmsVdp::decodeSmsColor(cram[palBase + ci] & 0x3Fu);
+                    Rgba8 uc = (c.r < 32 && c.g < 32 && c.b < 32)
+                        ? winBg
+                        : ((c.r >= 120 || c.g >= 120 || c.b >= 120) ? Rgba8{255, 255, 255, 255} : Rgba8{216, 232, 252, 255});
+                    out.pixels[(y * 2) * 16 + (x * 2)] = uc;
+                    out.pixels[(y * 2) * 16 + (x * 2 + 1)] = uc;
+                    out.pixels[(y * 2 + 1) * 16 + (x * 2)] = uc;
+                    out.pixels[(y * 2 + 1) * 16 + (x * 2 + 1)] = uc;
+                }
+            }
             return out;
         }
-        if (mat == Mat::WarmBuilding && cntBlue == 0) {
-            out.flags |= 0x10u; // Architectural house footprint tag
-        } else if (mat == Mat::Masonry) {
-            out.flags |= 0x20u; // Street masonry tag (requires neighbors in nametable)
-        } else if ((mat == Mat::Generic || mat == Mat::CityWall) && cntGray >= 16 && cntWarm == 0 && cntGreen <= 24) {
-            out.flags |= 0x40u; // Gray dome / facility tag
+        if (mat == Mat::Masonry) {
+            out.flags |= 0x20u; // Street masonry tag (MUST precede isDome so stone roads never spawn domes!)
+        } else if (isTownScene && cntGray >= 10 && cntWarm <= 18 && cntGreen <= 46) {
+            out.flags |= 0x40u; // Gray dome / facility tag (including curved outer corners on grass)
+        } else if (isTownScene && cntGray >= 6 && cntBlue >= 12 && cntDark >= 4 && cntGreen == 0) {
+            out.flags |= 0x40u; // Gray dome doorway interior tag
+        } else if (isTownScene && mat == Mat::WarmBuilding && cntBlue == 0) {
+            out.flags |= 0x10u; // Architectural house footprint tag (Towns only — never Overworld beach sand!)
+        } else if (mat == Mat::Grass) {
+            out.flags |= 0x08u; // Seamless 64x64 world-space turf texture tag
         } else if (mat == Mat::Foliage && (cntWarm >= 2 || cntDark >= 4)) {
             out.flags |= 0x80u; // Tree base (trunk/shadow) tag
         }
@@ -541,25 +587,41 @@ public:
                     const bool edgeR = (x < 15) && (idx16[y * 16 + (x + 1)] != ci);
 
                     if (isGreen) {
-                        // In Foliage (trees/bushes), (0,255,0) is the sunlit crown; in buildings/other, (0,255,0) is background grass
+                        // In Foliage (trees/bushes), (0,255,0) is the sunlit crown; in caves/buildings/other, (0,255,0) is background grass (alpha=128 sentinel -> sampleGrass64!)
                         const bool isPureBgGrass = (mat != Mat::Foliage) && (orig.r == 0 && orig.g == 255 && orig.b == 0);
-                        const bool isDarkG = (orig.g < 140);
-                        const bool isBrightG = !isPureBgGrass && (orig.g >= 220 || orig.r >= 60);
-                        if (style == algol::core::GraphicStyle::PS2) {
-                            col = isDarkG ? Rgba8{8, 42, 12, 255} : (isBrightG ? Rgba8{42, 132, 38, 255} : Rgba8{18, 78, 22, 255});
-                        } else if (style == algol::core::GraphicStyle::PS4) {
-                            col = isDarkG ? Rgba8{16, 66, 16, 255} : (isBrightG ? Rgba8{74, 162, 44, 255} : Rgba8{38, 118, 28, 255});
-                        } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
-                            col = isDarkG ? Rgba8{24, 92, 32, 255} : (isBrightG ? Rgba8{102, 206, 94, 255} : Rgba8{54, 142, 60, 255});
-                        } else if (style == algol::core::GraphicStyle::Classic) {
-                            col = isDarkG ? Rgba8{14, 62, 46, 255} : (isBrightG ? Rgba8{96, 198, 92, 255} : Rgba8{32, 124, 68, 255});
+                        if (isPureBgGrass) {
+                            col = Rgba8{24, 84, 38, 128};
+                        } else {
+                            const bool isDarkG = (orig.g < 140);
+                            const bool isBrightG = (orig.g >= 220 || orig.r >= 60);
+                            if (style == algol::core::GraphicStyle::PS2) {
+                                col = isDarkG ? Rgba8{12, 46, 22, 255} : (isBrightG ? Rgba8{46, 128, 62, 255} : Rgba8{24, 84, 38, 255});
+                            } else if (style == algol::core::GraphicStyle::PS4) {
+                                col = isDarkG ? Rgba8{18, 56, 22, 255} : (isBrightG ? Rgba8{72, 138, 52, 255} : Rgba8{38, 96, 36, 255});
+                            } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
+                                col = isDarkG ? Rgba8{22, 68, 34, 255} : (isBrightG ? Rgba8{82, 152, 74, 255} : Rgba8{44, 108, 50, 255});
+                            } else if (style == algol::core::GraphicStyle::Classic) {
+                                col = isDarkG ? Rgba8{18, 54, 32, 255} : (isBrightG ? Rgba8{74, 138, 56, 255} : Rgba8{36, 92, 44, 255});
+                            }
                         }
                     } else if (mat == Mat::Foliage && !isGreen && (isWarm || (orig.r >= 140 && orig.g >= 70 && orig.b <= 180 && orig.r > orig.b + 35))) {
                         // Tree trunk / wood bark inside Foliage tiles (never recolor as building!)
                         col = (orig.g >= 140) ? Rgba8{148, 98, 52, 255} : Rgba8{96, 56, 26, 255};
                     } else if (isWarm && !isSprite) {
                         const bool isHi = (orig.g >= 170);
-                        if (style == algol::core::GraphicStyle::PS2) {
+                        if (!isTownScene) {
+                            // Overworld / Caves / Beaches: ALWAYS keep natural warm sand, earth & cave rock (never cyan!)
+                            const bool isYellowSand = (orig.r >= 200 && orig.g >= 150);
+                            if (style == algol::core::GraphicStyle::PS2) {
+                                col = isYellowSand ? Rgba8{212, 146, 66, 255} : (isHi ? Rgba8{176, 102, 42, 255} : Rgba8{116, 62, 26, 255});
+                            } else if (style == algol::core::GraphicStyle::PS4) {
+                                col = isYellowSand ? Rgba8{222, 198, 148, 255} : (isHi ? Rgba8{182, 142, 92, 255} : Rgba8{118, 84, 52, 255});
+                            } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
+                                col = isYellowSand ? Rgba8{216, 186, 124, 255} : (isHi ? Rgba8{168, 128, 82, 255} : Rgba8{108, 78, 48, 255});
+                            } else {
+                                col = isYellowSand ? Rgba8{232, 192, 118, 255} : (isHi ? Rgba8{184, 124, 68, 255} : Rgba8{118, 72, 40, 255});
+                            }
+                        } else if (style == algol::core::GraphicStyle::PS2) {
                             // PS2 smooth metallic cyan-teal sci-fi domes with vertical specular sheen
                             const bool sheen = (x >= 4 && x <= 7) || isHi;
                             col = sheen ? Rgba8{118, 232, 244, 255} : lerpC(Rgba8{44, 178, 204, 255}, Rgba8{18, 114, 144, 255}, y, 15);
@@ -651,14 +713,14 @@ public:
                         }
                     }
 
-                    if (!isGreen && (mat == Mat::WarmBuilding || mat == Mat::CityWall) && (edgeT || edgeL)) {
-                        col.r = static_cast<uint8_t>(std::min(255, static_cast<int>(col.r) + 22));
-                        col.g = static_cast<uint8_t>(std::min(255, static_cast<int>(col.g) + 20));
-                        col.b = static_cast<uint8_t>(std::min(255, static_cast<int>(col.b) + 16));
-                    } else if (!isGreen && (mat == Mat::WarmBuilding || mat == Mat::CityWall) && (edgeB || edgeR)) {
-                        col.r = static_cast<uint8_t>(std::max(0, static_cast<int>(col.r) - 24));
-                        col.g = static_cast<uint8_t>(std::max(0, static_cast<int>(col.g) - 22));
-                        col.b = static_cast<uint8_t>(std::max(0, static_cast<int>(col.b) - 16));
+                    if (!isGreen && (mat == Mat::WarmBuilding || mat == Mat::CityWall || isSprite) && (edgeT || edgeL)) {
+                        col.r = static_cast<uint8_t>(std::min(255, static_cast<int>(col.r) + (isSprite ? 30 : 22)));
+                        col.g = static_cast<uint8_t>(std::min(255, static_cast<int>(col.g) + (isSprite ? 28 : 20)));
+                        col.b = static_cast<uint8_t>(std::min(255, static_cast<int>(col.b) + (isSprite ? 22 : 16)));
+                    } else if (!isGreen && (mat == Mat::WarmBuilding || mat == Mat::CityWall || isSprite) && (edgeB || edgeR)) {
+                        col.r = static_cast<uint8_t>(std::max(0, static_cast<int>(col.r) - (isSprite ? 32 : 24)));
+                        col.g = static_cast<uint8_t>(std::max(0, static_cast<int>(col.g) - (isSprite ? 30 : 22)));
+                        col.b = static_cast<uint8_t>(std::max(0, static_cast<int>(col.b) - (isSprite ? 22 : 16)));
                     }
                 }
                 out.pixels[y * 16 + x] = col;
@@ -724,9 +786,21 @@ public:
             return base;
         };
 
+        uint64_t cramHash = 14695981039346656037ULL;
+        for (uint32_t ci = 0; ci < 32u; ++ci) {
+            cramHash ^= static_cast<uint64_t>(vdp.cram[ci] & 0x3Fu);
+            cramHash *= 1099511628211ULL;
+        }
         static std::array<std::unordered_map<uint64_t, TileAsset16>, 7> dynamicCache{};
-        auto& styleCache = dynamicCache[std::min<size_t>(static_cast<size_t>(style), 6u)];
+        static std::array<uint64_t, 7> dynamicCacheCram{};
+        const size_t cacheStyleIdx = std::min<size_t>(static_cast<size_t>(style), 6u);
+        auto& styleCache = dynamicCache[cacheStyleIdx];
+        if (dynamicCacheCram[cacheStyleIdx] != cramHash) {
+            styleCache.clear();
+            dynamicCacheCram[cacheStyleIdx] = cramHash;
+        }
 
+        const bool isTownScene = (scene == SceneKind::Town);
         const TileAsset16* tileMapBg0[512]{};
         const TileAsset16* tileMapBg1[512]{};
         const TileAsset16* tileMapSpr[512]{};
@@ -734,11 +808,14 @@ public:
         for (uint32_t t = 0; t < 512u; ++t) {
             const uint8_t* td = &vdp.vram[(t * 32u) & 0x3FFFu];
             const uint64_t h = TileAssetPack::hashSmsTile32(td);
+            const bool tileAllowUi = (scene != SceneKind::Town) || (t < 112u);
             auto getOrSynth = [&](bool isSpr, bool pal1) -> const TileAsset16* {
-                const uint64_t key = h ^ (isSpr ? 0x9E3779B97F4A7C15ULL : (pal1 ? 0x517CC1B727220A95ULL : 0ULL));
+                const uint64_t key = h ^ (isSpr ? 0x9E3779B97F4A7C15ULL : (pal1 ? 0x517CC1B727220A95ULL : 0ULL))
+                                       ^ (isTownScene ? 0xA5A5A5A5A5A5A5A5ULL : 0ULL)
+                                       ^ (tileAllowUi ? 0x3C3C3C3C3C3C3C3CULL : 0ULL);
                 auto it = styleCache.find(key);
                 if (it == styleCache.end()) {
-                    it = styleCache.emplace(key, synthesizeDynamicTile16(td, vdp.cram.data(), style, isSpr, pal1)).first;
+                    it = styleCache.emplace(key, synthesizeDynamicTile16(td, vdp.cram.data(), style, isSpr, pal1, false, isTownScene, tileAllowUi)).first;
                 }
                 return (it->second.flags == 0x04u) ? nullptr : &it->second;
             };
@@ -758,8 +835,8 @@ public:
         const bool lockTopRows = (vdp.regs[0] & 0x40u) != 0u;
         const bool lockRightCols = (vdp.regs[0] & 0x80u) != 0u;
 
-        // Cached RGBA8 style sprites from assets/style_buildings/<style>_{house,dome,tree}.rgba
-        static std::array<std::vector<Rgba8>, 7> bldgSprites{}, domeSprites{}, treeSprites{};
+        // Cached RGBA8 style sprites from assets/style_buildings/<style>_{house,dome,tree,shop,church}.rgba
+        static std::array<std::vector<Rgba8>, 7> bldgSprites{}, domeSprites{}, treeSprites{}, shopSprites{}, churchSprites{};
         static std::array<bool, 7> bldgLoaded{};
         const size_t stIdx = std::min<size_t>(static_cast<size_t>(style), 6u);
         if (!bldgLoaded[stIdx]) {
@@ -770,7 +847,7 @@ public:
             else if (style == algol::core::GraphicStyle::PS1Remake) slug = "ps1_remake";
             else if (style == algol::core::GraphicStyle::PS2Remake) slug = "ps2_remake";
             else if (style == algol::core::GraphicStyle::Classic) slug = "classic";
-            auto loadRgbaFile = [&](const std::string& fname, size_t dim, std::vector<Rgba8>& dst) {
+            auto loadRgbaFile = [&](const std::string& fname, size_t dim, std::vector<Rgba8>& dst, bool stripGreenHalo) {
                 for (const auto& baseDir : { std::filesystem::path("assets/style_buildings"), std::filesystem::path("../assets/style_buildings"), std::filesystem::path("../../assets/style_buildings") }) {
                     const auto p = baseDir / fname;
                     if (std::filesystem::exists(p)) {
@@ -781,20 +858,85 @@ public:
                             for (size_t i = 0; i < dim * dim; ++i) {
                                 dst[i] = Rgba8{raw[i * 4 + 0], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]};
                             }
+                            if (stripGreenHalo) {
+                                // Only strip green chroma-key halo connected to transparent/outer edges (never interior dome/house shading!)
+                                auto isHaloGreen = [](const Rgba8& px) noexcept -> bool {
+                                    return px.a == 0u || (px.g > px.r + 12u && px.g > px.b + 12u);
+                                };
+                                std::vector<uint8_t> visited(dim * dim, 0u);
+                                std::vector<size_t> q;
+                                q.reserve(dim * dim);
+                                for (size_t y = 0; y < dim; ++y) {
+                                    for (size_t x = 0; x < dim; ++x) {
+                                        const size_t idx = y * dim + x;
+                                        const bool onEdge = (x == 0u || y == 0u || x + 1u == dim || y + 1u == dim);
+                                        if ((dst[idx].a == 0u || onEdge) && isHaloGreen(dst[idx])) {
+                                            visited[idx] = 1u;
+                                            q.push_back(idx);
+                                        }
+                                    }
+                                }
+                                for (size_t qi = 0; qi < q.size(); ++qi) {
+                                    const size_t cur = q[qi];
+                                    dst[cur].a = 0u;
+                                    const size_t cx = cur % dim, cy = cur / dim;
+                                    const size_t nbrs[4] = {
+                                        (cx > 0u) ? cur - 1u : cur,
+                                        (cx + 1u < dim) ? cur + 1u : cur,
+                                        (cy > 0u) ? cur - dim : cur,
+                                        (cy + 1u < dim) ? cur + dim : cur
+                                    };
+                                    for (size_t nb : nbrs) {
+                                        if (!visited[nb] && isHaloGreen(dst[nb])) {
+                                            visited[nb] = 1u;
+                                            q.push_back(nb);
+                                        }
+                                    }
+                                }
+                                // Tight-crop to opaque bounding box and anchor flush to bottom edge (zero floating gap!)
+                                size_t minX = dim, maxX = 0, minY = dim, maxY = 0;
+                                for (size_t y = 0; y < dim; ++y) {
+                                    for (size_t x = 0; x < dim; ++x) {
+                                        if (dst[y * dim + x].a > 20u) {
+                                            if (x < minX) minX = x;
+                                            if (x > maxX) maxX = x;
+                                            if (y < minY) minY = y;
+                                            if (y > maxY) maxY = y;
+                                        }
+                                    }
+                                }
+                                if (minX < maxX && minY < maxY && (minX > 0 || maxX + 1 < dim || minY > 0 || maxY + 1 < dim)) {
+                                    const size_t bw = maxX - minX + 1u;
+                                    const size_t bh = maxY - minY + 1u;
+                                    std::vector<Rgba8> cropped(dim * dim, Rgba8{0, 0, 0, 0});
+                                    for (size_t y = 0; y < dim; ++y) {
+                                        const size_t sy = minY + (y * bh) / dim;
+                                        for (size_t x = 0; x < dim; ++x) {
+                                            const size_t sx = minX + (x * bw) / dim;
+                                            cropped[y * dim + x] = dst[sy * dim + sx];
+                                        }
+                                    }
+                                    dst.swap(cropped);
+                                }
+                            }
                         }
                         break;
                     }
                 }
             };
             if (slug) {
-                loadRgbaFile(std::string(slug) + "_house.rgba", 64u, bldgSprites[stIdx]);
-                loadRgbaFile(std::string(slug) + "_dome.rgba", 64u, domeSprites[stIdx]);
-                loadRgbaFile(std::string(slug) + "_tree.rgba", 32u, treeSprites[stIdx]);
+                loadRgbaFile(std::string(slug) + "_house.rgba", 64u, bldgSprites[stIdx], true);
+                loadRgbaFile(std::string(slug) + "_dome.rgba", 64u, domeSprites[stIdx], true);
+                loadRgbaFile(std::string(slug) + "_tree.rgba", 32u, treeSprites[stIdx], false);
+                loadRgbaFile(std::string(slug) + "_shop.rgba", 64u, shopSprites[stIdx], true);
+                loadRgbaFile(std::string(slug) + "_church.rgba", 64u, churchSprites[stIdx], true);
             }
         }
         const auto& houseSprite64 = bldgSprites[stIdx];
         const auto& domeSprite64 = domeSprites[stIdx];
         const auto& treeSprite32 = treeSprites[stIdx];
+        const auto& shopSprite64 = shopSprites[stIdx];
+        const auto& churchSprite64 = churchSprites[stIdx];
 
         // Scan 32x28 nametable for:
         // 1) Masonry neighbor validation (preserves EXIT/arch outlines without cobblestone leaks)
@@ -802,7 +944,10 @@ public:
         uint8_t isMasonry[28][32]{};
         uint8_t masonryValid[28][32]{};
         uint8_t isBldg[28][32]{}, isDome[28][32]{}, isTreeBase[28][32]{};
+        uint8_t isBlueFac[28][32]{}, isShopSign[28][32]{};
+        uint8_t isUiTile[28][32]{}, inUiBox[28][32]{};
         uint8_t bldgType[28][32]{}, bldgLx[28][32]{}, bldgLy[28][32]{}, bldgW[28][32]{}, bldgH[28][32]{};
+        uint32_t uiTileCount = 0u;
         for (uint32_t ty = 0; ty < 28u; ++ty) {
             for (uint32_t tx = 0; tx < 32u; ++tx) {
                 const uint16_t ea = static_cast<uint16_t>((nameTableBase + (ty * 32u + tx) * 2u) & 0x3FFFu);
@@ -810,10 +955,46 @@ public:
                 const bool p1 = (e & 0x0800u) != 0u;
                 const TileAsset16* ov = p1 ? tileMapBg1[e & 0x01FFu] : tileMapBg0[e & 0x01FFu];
                 if (!ov) continue;
+                if (ov->flags == 0x03u) { isUiTile[ty][tx] = 1u; uiTileCount++; }
                 if ((ov->flags & 0x10u) != 0u) isBldg[ty][tx] = 1u;
                 if ((ov->flags & 0x20u) != 0u) isMasonry[ty][tx] = 1u;
                 if ((ov->flags & 0x40u) != 0u) isDome[ty][tx] = 1u;
                 if ((ov->flags & 0x80u) != 0u) isTreeBase[ty][tx] = 1u;
+                if (isTownScene && (ov->flags & (0x08u | 0x20u)) == 0u) {
+                    // Inspect live VRAM tile for blue-accented SHOP / Church facilities (never masonry or grass)
+                    const uint8_t* td = &vdp.vram[((e & 0x01FFu) * 32u) & 0x3FFFu];
+                    int cb = 0, cw = 0, cg = 0;
+                    const uint8_t pb = p1 ? 16u : 0u;
+                    for (int row = 0; row < 8; ++row) {
+                        const uint8_t b0 = td[row * 4], b1 = td[row * 4 + 1], b2 = td[row * 4 + 2], b3 = td[row * 4 + 3];
+                        for (int col = 0; col < 8; ++col) {
+                            const int bit = 7 - col;
+                            const uint8_t ci = static_cast<uint8_t>(((b0 >> bit) & 1u) | (((b1 >> bit) & 1u) << 1) | (((b2 >> bit) & 1u) << 2) | (((b3 >> bit) & 1u) << 3));
+                            const Rgba8 c = SmsVdp::decodeSmsColor(vdp.cram[pb + ci] & 0x3Fu);
+                            if (c.b > c.r + 35 && c.b > 80) cb++;
+                            else if (c.r >= 210 && c.g >= 210 && c.b >= 210) cw++;
+                            else if (c.g > c.r + 35 && c.g > c.b + 35) cg++;
+                        }
+                    }
+                    if (cb >= 6 && cg <= 46) isBlueFac[ty][tx] = 1u;
+                    if (cw >= 8 && cb >= 2 && cg <= 20) isShopSign[ty][tx] = 1u;
+                }
+            }
+        }
+        const bool isBattleOrMenu = (scene == SceneKind::Battle) || (scene == SceneKind::TitleOrMenu) || (uiTileCount >= 18u);
+        if (isBattleOrMenu) {
+            for (uint32_t ty = 0; ty < 28u; ++ty) {
+                for (uint32_t tx = 0; tx < 32u; ++tx) {
+                    if (isUiTile[ty][tx]) { inUiBox[ty][tx] = 1u; continue; }
+                    bool hasL = false, hasR = false, hasT = false, hasB = false;
+                    for (int d = 1; d <= 12; ++d) {
+                        if (static_cast<int>(tx) - d >= 0 && isUiTile[ty][tx - d]) hasL = true;
+                        if (static_cast<int>(tx) + d < 32 && isUiTile[ty][tx + d]) hasR = true;
+                        if (static_cast<int>(ty) - d >= 0 && isUiTile[ty - d][tx]) hasT = true;
+                        if (static_cast<int>(ty) + d < 28 && isUiTile[ty + d][tx]) hasB = true;
+                    }
+                    if (hasL && hasR && hasT && hasB) inUiBox[ty][tx] = 1u;
+                }
             }
         }
         for (uint32_t ty = 0; ty < 28u; ++ty) {
@@ -824,9 +1005,9 @@ public:
                 masonryValid[ty][tx] = (n >= 2u) ? 1u : 0u;
             }
         }
-        const bool allowBuildings = (scene == SceneKind::Town);
-        const bool allowTrees = (scene == SceneKind::Town || scene == SceneKind::Overworld);
-        const bool allowMasonry = (scene == SceneKind::Town);
+        const bool allowBuildings = (scene == SceneKind::Town) && !isBattleOrMenu;
+        const bool allowTrees = (scene == SceneKind::Town || scene == SceneKind::Overworld) && !isBattleOrMenu;
+        const bool allowMasonry = (scene == SceneKind::Town) && !isBattleOrMenu;
         if (allowBuildings && !houseSprite64.empty()) {
             for (uint32_t ty = 0; ty < 28u; ++ty) {
                 for (uint32_t tx = 0; tx < 32u; ++tx) {
@@ -865,27 +1046,82 @@ public:
                     auto domeOrCenter = [&](uint32_t y, uint32_t x) noexcept -> bool {
                         return isDome[y][x] != 0u || (isMasonry[y][x] != 0u && masonryValid[y][x] == 0u);
                     };
-                    if (!isDome[ty][tx] || bldgW[ty][tx] != 0u) continue;
+                    if (bldgW[ty][tx] != 0u) continue;
                     const uint32_t prevX = (tx + 31u) & 31u;
                     const uint32_t prevY = (ty + 27u) % 28u;
+                    const bool isTopLeftCorner = !isDome[ty][tx] && isDome[ty][(tx + 1u) & 31u] && isDome[(ty + 1u) % 28u][tx];
+                    if (!isDome[ty][tx] && !isTopLeftCorner) continue;
                     if (isDome[ty][prevX] || isDome[prevY][tx]) continue;
-                    if (!domeOrCenter(ty, (tx + 1u) & 31u) || !domeOrCenter(ty, (tx + 2u) & 31u)) continue;
-                    if (!isDome[(ty + 1u) % 28u][tx] || !isDome[(ty + 2u) % 28u][tx]) continue;
+                    uint32_t w = 1u;
+                    while (w < 4u && domeOrCenter(ty, (tx + w) & 31u)) w++;
+                    uint32_t h = 1u;
+                    while (h < 4u && domeOrCenter((ty + h) % 28u, tx)) h++;
+                    if (isTopLeftCorner) {
+                        uint32_t w2 = 1u;
+                        while (w2 < 4u && domeOrCenter((ty + 1u) % 28u, (tx + w2) & 31u)) w2++;
+                        uint32_t h2 = 1u;
+                        while (h2 < 4u && domeOrCenter((ty + h2) % 28u, (tx + 1u) & 31u)) h2++;
+                        w = std::max(w, w2);
+                        h = std::max(h, h2);
+                    }
+                    if (w < 3u || h < 3u) continue;
                     uint32_t startY = ty;
-                    uint32_t h = 3u;
-                    if (isDome[prevY][(tx + 1u) & 31u] || isDome[prevY][(tx + 2u) & 31u]) {
+                    if (h == 3u && (domeOrCenter(prevY, (tx + 1u) & 31u) || domeOrCenter(prevY, (tx + 2u) & 31u))) {
                         startY = prevY;
                         h = 4u;
                     }
                     for (uint32_t dy = 0; dy < h; ++dy) {
-                        for (uint32_t dx = 0; dx < 4u; ++dx) {
+                        for (uint32_t dx = 0; dx < w; ++dx) {
                             const uint32_t ny = (startY + dy) % 28u;
                             const uint32_t nx = (tx + dx) & 31u;
                             bldgType[ny][nx] = 2u;
                             bldgLx[ny][nx] = static_cast<uint8_t>(dx);
                             bldgLy[ny][nx] = static_cast<uint8_t>(dy);
-                            bldgW[ny][nx] = 4u;
+                            bldgW[ny][nx] = static_cast<uint8_t>(w);
                             bldgH[ny][nx] = static_cast<uint8_t>(h);
+                        }
+                    }
+                }
+            }
+        }
+        if (allowBuildings && (!shopSprite64.empty() || !churchSprite64.empty())) {
+            for (uint32_t ty = 0; ty < 28u; ++ty) {
+                for (uint32_t tx = 0; tx < 32u; ++tx) {
+                    if (bldgW[ty][tx] != 0u) continue;
+                    const uint32_t prevX = (tx + 31u) & 31u;
+                    const uint32_t prevY = (ty + 27u) % 28u;
+                    const bool isTopLeftCorner = !isBlueFac[ty][tx] && isBlueFac[ty][(tx + 1u) & 31u] && isBlueFac[(ty + 1u) % 28u][tx];
+                    if (!isBlueFac[ty][tx] && !isTopLeftCorner) continue;
+                    if (isBlueFac[ty][prevX] || isBlueFac[prevY][tx]) continue;
+                    // Never match the blue doorway underneath an EXIT arch (EXIT has warm arch tiles directly above!)
+                    if (isBldg[prevY][tx] || isBldg[prevY][(tx + 1u) & 31u] || isBldg[prevY][(tx + 2u) & 31u] ||
+                        isBldg[ty][tx] || isBldg[ty][(tx + 1u) & 31u] || isBldg[ty][(tx + 2u) & 31u]) continue;
+                    uint32_t topBlue = 0u, totalBlue = 0u, signCnt = 0u;
+                    bool overlap = false;
+                    uint32_t fullBlueRows = 0u;
+                    for (uint32_t dy = 0; dy < 4u && !overlap; ++dy) {
+                        uint32_t rowBlue = 0u;
+                        for (uint32_t dx = 0; dx < 4u; ++dx) {
+                            const uint32_t ny = (ty + dy) % 28u;
+                            const uint32_t nx = (tx + dx) & 31u;
+                            if (bldgW[ny][nx] != 0u || isMasonry[ny][nx] != 0u) { overlap = true; break; }
+                            if (isBlueFac[ny][nx]) { totalBlue++; rowBlue++; if (dy < 2u) topBlue++; }
+                            if (isShopSign[ny][nx]) signCnt++;
+                        }
+                        if (rowBlue >= 2u) fullBlueRows++;
+                    }
+                    // SHOP & Church span all 4 rows with blue tiles (EXIT only has 2 doorway rows and never wraps onto the top city wall!)
+                    if (overlap || topBlue < 4u || totalBlue < 10u || fullBlueRows < 4u) continue;
+                    const uint8_t fType = (signCnt >= 2u && !shopSprite64.empty()) ? 4u : (!churchSprite64.empty() ? 5u : 4u);
+                    for (uint32_t dy = 0; dy < 4u; ++dy) {
+                        for (uint32_t dx = 0; dx < 4u; ++dx) {
+                            const uint32_t ny = (ty + dy) % 28u;
+                            const uint32_t nx = (tx + dx) & 31u;
+                            bldgType[ny][nx] = fType;
+                            bldgLx[ny][nx] = static_cast<uint8_t>(dx);
+                            bldgLy[ny][nx] = static_cast<uint8_t>(dy);
+                            bldgW[ny][nx] = 4u;
+                            bldgH[ny][nx] = 4u;
                         }
                     }
                 }
@@ -894,9 +1130,10 @@ public:
         if (allowTrees && !treeSprite32.empty()) {
             for (uint32_t ty = 1; ty < 28u; ++ty) {
                 for (uint32_t tx = 0; tx < 32u; ++tx) {
-                    if (!isTreeBase[ty][tx] || !isTreeBase[ty][(tx + 1u) & 31u]) continue;
-                    if (bldgW[ty][tx] != 0u || bldgW[ty][(tx + 1u) & 31u] != 0u) continue;
-                    if (bldgW[ty - 1u][tx] != 0u || bldgW[ty - 1u][(tx + 1u) & 31u] != 0u) continue;
+                    const uint32_t nx1 = (tx + 1u) & 31u;
+                    if (!isTreeBase[ty][tx] || !isTreeBase[ty][nx1]) continue;
+                    if (bldgW[ty][tx] != 0u || bldgW[ty][nx1] != 0u) continue;
+                    if (bldgW[ty - 1u][tx] != 0u || bldgW[ty - 1u][nx1] != 0u) continue;
                     for (uint32_t dy = 0; dy < 2u; ++dy) {
                         for (uint32_t dx = 0; dx < 2u; ++dx) {
                             const uint32_t ny = ty - 1u + dy;
@@ -908,9 +1145,48 @@ public:
                             bldgH[ny][nx] = 2u;
                         }
                     }
+                    tx++; // Advance by 2 so adjacent trees pair cleanly without stranding
                 }
             }
         }
+
+        auto sampleGrass64 = [&](uint32_t gx, uint32_t gy) noexcept -> Rgba8 {
+            const uint32_t wx = gx & 63u;
+            const uint32_t wy = gy & 63u;
+            const uint32_t h = static_cast<uint32_t>(((wx * 2654435761u) ^ (wy * 2246822519u) ^ ((wx >> 1) * 3266489917u))) & 0xFFu;
+            Rgba8 gc{};
+            if (style == algol::core::GraphicStyle::PS2) {
+                const bool cluster = (((wx + wy * 2u) % 7u) < 2u) && (((wx ^ wy) & 1u) == 0u);
+                const bool darkSoil = (h > 195u) || (((wx * 3u + wy) % 11u == 0u) && ((wy & 1u) == 0u));
+                gc = darkSoil ? Rgba8{8, 34, 10, 255} : (cluster ? Rgba8{40, 128, 38, 255} : Rgba8{18, 76, 22, 255});
+            } else if (style == algol::core::GraphicStyle::PS4) {
+                const uint32_t cell = ((wx / 4u) * 7u + (wy / 4u) * 13u) & 7u;
+                const uint32_t lx = wx & 3u, ly = wy & 3u;
+                const bool bladeHi = (cell < 3u && lx == ly && ly < 3u);
+                const bool bladeShad = (cell >= 5u && lx + ly == 3u);
+                gc = bladeHi ? Rgba8{78, 166, 46, 255} : (bladeShad ? Rgba8{20, 74, 18, 255} : ((h < 40u) ? Rgba8{54, 138, 36, 255} : Rgba8{36, 112, 26, 255}));
+            } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
+                const int wave = static_cast<int>(((wx * 3u + wy * 5u) & 31u)) - 16;
+                const int patch = (h < 96u) ? 6 : ((h > 190u) ? -6 : 0);
+                const int delta = wave / 3 + patch;
+                gc = Rgba8{
+                    static_cast<uint8_t>(std::clamp(52 + delta, 0, 255)),
+                    static_cast<uint8_t>(std::clamp(138 + delta, 0, 255)),
+                    static_cast<uint8_t>(std::clamp(56 + delta / 2, 0, 255)),
+                    255
+                };
+            } else {
+                const bool bladeTip = ((wx + wy * 2u) % 9u == 0u) && (h < 140u);
+                const bool trough = ((wx * 2u + wy) % 13u == 0u) && (h > 120u);
+                gc = bladeTip ? Rgba8{64, 172, 92, 255} : (trough ? Rgba8{16, 74, 48, 255} : Rgba8{32, 122, 68, 255});
+            }
+            if (fade256 < 255) {
+                gc.r = static_cast<uint8_t>((gc.r * fade256) >> 8);
+                gc.g = static_cast<uint8_t>((gc.g * fade256) >> 8);
+                gc.b = static_cast<uint8_t>((gc.b * fade256) >> 8);
+            }
+            return gc;
+        };
 
         // 1. Background 16x16 (2x) tile overrides (including clean maskCol0 left border)
         const uint8_t bdColor = vdp.cram[(16u + (vdp.regs[7] & 0x0Fu)) & 0x1Fu] & 0x3Fu;
@@ -926,12 +1202,23 @@ public:
             const size_t dstRow0 = static_cast<size_t>(py * 2u) * hdW;
             const size_t dstRow1 = static_cast<size_t>(py * 2u + 1u) * hdW;
             for (uint32_t px = 0; px < SmsVdp::kWidth; ++px) {
-                if (maskCol0 && px < 8u) {
+                // Only mask col 0 in 4:3; in 16:9 (sidePad > 0), never draw a bright-green bar down the screen!
+                if (maskCol0 && sidePad == 0u && px < 8u) {
                     const size_t dx = sidePad + static_cast<size_t>(px) * 2u;
-                    pixels[dstRow0 + dx] = bdFinal;
-                    pixels[dstRow0 + dx + 1u] = bdFinal;
-                    pixels[dstRow1 + dx] = bdFinal;
-                    pixels[dstRow1 + dx + 1u] = bdFinal;
+                    const bool isGreenBd = !isBattleOrMenu && (bdFinal.g >= bdFinal.r) && (bdFinal.g >= bdFinal.b) && (bdFinal.g > 40u);
+                    if (isGreenBd && static_cast<uint8_t>(style) >= 2u) {
+                        const uint32_t gx = px * 2u;
+                        const uint32_t gy = py * 2u;
+                        pixels[dstRow0 + dx] = sampleGrass64(gx, gy);
+                        pixels[dstRow0 + dx + 1u] = sampleGrass64(gx + 1u, gy);
+                        pixels[dstRow1 + dx] = sampleGrass64(gx, gy + 1u);
+                        pixels[dstRow1 + dx + 1u] = sampleGrass64(gx + 1u, gy + 1u);
+                    } else {
+                        pixels[dstRow0 + dx] = bdFinal;
+                        pixels[dstRow0 + dx + 1u] = bdFinal;
+                        pixels[dstRow1 + dx] = bdFinal;
+                        pixels[dstRow1 + dx + 1u] = bdFinal;
+                    }
                     continue;
                 }
                 const uint32_t effScrollY = (lockRightCols && px >= 192u) ? 0u : scrollY;
@@ -952,10 +1239,130 @@ public:
                 const uint32_t oy0 = fy * 2u;
                 const uint32_t ox0 = fx * 2u;
                 const size_t dx = sidePad + static_cast<size_t>(px) * 2u;
+                if (isBattleOrMenu && ov->flags != 0x03u) {
+                    // Cohesive, sober per-style color grading for Battle / Overworld-Menu backdrops (never photo-negative!)
+                    const uint16_t tid = entry & 0x01FFu;
+                    const uint16_t ta = static_cast<uint16_t>((tid * 32u + fy * 4u) & 0x3FFFu);
+                    const uint32_t bit = 7u - fx;
+                    const uint8_t ci = static_cast<uint8_t>(
+                        ((vdp.vram[ta] >> bit) & 1u) | (((vdp.vram[(ta + 1u) & 0x3FFFu] >> bit) & 1u) << 1) |
+                        (((vdp.vram[(ta + 2u) & 0x3FFFu] >> bit) & 1u) << 2) | (((vdp.vram[(ta + 3u) & 0x3FFFu] >> bit) & 1u) << 3));
+                    Rgba8 rawC = SmsVdp::decodeSmsColor(vdp.cram[(pal1 ? 16u : 0u) + ci] & 0x3Fu);
+                    if (rawC.r < 24 && rawC.g < 24 && rawC.b < 24 && inUiBox[ntY][ntX]) {
+                        rawC = Rgba8{18, 52, 156, 255};
+                    } else if (rawC.r + rawC.g + rawC.b > 24) {
+                        const bool isSky = (rawC.b > rawC.r + 40 && rawC.b > rawC.g + 20);
+                        const bool isMeadow = (rawC.g > rawC.r + 25 && rawC.g > rawC.b + 25);
+                        if (style == algol::core::GraphicStyle::PS2) {
+                            if (isSky) rawC = Rgba8{24, 52, 138, 255};
+                            else if (isMeadow) rawC = Rgba8{static_cast<uint8_t>(rawC.r * 2 / 5), static_cast<uint8_t>(std::clamp(int(rawC.g) * 65 / 100, 18, 128)), static_cast<uint8_t>(rawC.b * 2 / 5 + 10), 255};
+                            else rawC = Rgba8{static_cast<uint8_t>(rawC.r * 72 / 100), static_cast<uint8_t>(rawC.g * 68 / 100), static_cast<uint8_t>(std::min(255, int(rawC.b) * 75 / 100 + 12)), 255};
+                        } else if (style == algol::core::GraphicStyle::PS4) {
+                            if (isSky) rawC = Rgba8{44, 96, 172, 255};
+                            else if (isMeadow) rawC = Rgba8{static_cast<uint8_t>(rawC.r * 55 / 100), static_cast<uint8_t>(std::clamp(int(rawC.g) * 75 / 100, 24, 154)), static_cast<uint8_t>(rawC.b * 45 / 100 + 8), 255};
+                            else rawC = Rgba8{static_cast<uint8_t>(rawC.r * 84 / 100), static_cast<uint8_t>(rawC.g * 78 / 100), static_cast<uint8_t>(rawC.b * 72 / 100), 255};
+                        } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
+                            if (isSky) rawC = Rgba8{62, 124, 196, 255};
+                            else if (isMeadow) rawC = Rgba8{static_cast<uint8_t>(rawC.r * 55 / 100 + 12), static_cast<uint8_t>(std::clamp(int(rawC.g) * 78 / 100, 28, 152)), static_cast<uint8_t>(rawC.b * 55 / 100 + 18), 255};
+                            else rawC = Rgba8{static_cast<uint8_t>(rawC.r * 86 / 100), static_cast<uint8_t>(rawC.g * 82 / 100), static_cast<uint8_t>(rawC.b * 78 / 100), 255};
+                        } else if (style == algol::core::GraphicStyle::Classic) {
+                            if (isSky) rawC = Rgba8{32, 82, 158, 255};
+                            else if (isMeadow) rawC = Rgba8{static_cast<uint8_t>(rawC.r * 45 / 100), static_cast<uint8_t>(std::clamp(int(rawC.g) * 76 / 100, 22, 150)), static_cast<uint8_t>(rawC.b * 55 / 100 + 20), 255};
+                            else rawC = Rgba8{static_cast<uint8_t>(rawC.r * 82 / 100), static_cast<uint8_t>(rawC.g * 78 / 100), static_cast<uint8_t>(rawC.b * 74 / 100), 255};
+                        }
+                    }
+                    pixels[dstRow0 + dx] = rawC;
+                    pixels[dstRow0 + dx + 1u] = rawC;
+                    pixels[dstRow1 + dx] = rawC;
+                    pixels[dstRow1 + dx + 1u] = rawC;
+                    continue;
+                }
                 Rgba8 c00 = resolveAssetPixel(ov, ov->pixels[oy0 * 16u + ox0], false, pal1);
                 Rgba8 c10 = resolveAssetPixel(ov, ov->pixels[oy0 * 16u + ox0 + (hFlip ? 0u : 1u)], false, pal1);
                 Rgba8 c01 = resolveAssetPixel(ov, ov->pixels[(oy0 + (vFlip ? 0u : 1u)) * 16u + ox0], false, pal1);
                 Rgba8 c11 = resolveAssetPixel(ov, ov->pixels[(oy0 + (vFlip ? 0u : 1u)) * 16u + ox0 + (hFlip ? 0u : 1u)], false, pal1);
+                // Replace pure background-grass sentinel (a == 128) on caves/landmarks with seamless world-space turf!
+                if (!isBattleOrMenu) {
+                    const uint32_t gx0 = ntX * 16u + (sx & 7u) * 2u;
+                    const uint32_t gy0 = ntY * 16u + (sy & 7u) * 2u;
+                    if (c00.a == 128u) c00 = sampleGrass64(gx0, gy0);
+                    if (c10.a == 128u) c10 = sampleGrass64(gx0 + 1u, gy0);
+                    if (c01.a == 128u) c01 = sampleGrass64(gx0, gy0 + 1u);
+                    if (c11.a == 128u) c11 = sampleGrass64(gx0 + 1u, gy0 + 1u);
+                }
+                // Seamless 64x64 world-space style-native turf texture (eliminates 16x16 repetition & flat grass)
+                if (!isBattleOrMenu && (ov->flags & 0x08u) != 0u) {
+                    const uint32_t gx0 = ntX * 16u + (sx & 7u) * 2u;
+                    const uint32_t gy0 = ntY * 16u + (sy & 7u) * 2u;
+                    c00 = sampleGrass64(gx0, gy0);
+                    c10 = sampleGrass64(gx0 + 1u, gy0);
+                    c01 = sampleGrass64(gx0, gy0 + 1u);
+                    c11 = sampleGrass64(gx0 + 1u, gy0 + 1u);
+                } else if (!isBattleOrMenu && scene == SceneKind::Overworld && bldgType[ntY][ntX] == 0u && (ov->flags & (0x04u | 0x08u | 0x10u | 0x20u | 0x40u | 0x80u)) == 0u) {
+                    // Seamless 64x64 world-space Water & Sand textures (matching PS2/PS4/Gen1/Gen2/Classic references)
+                    const uint32_t gx0 = ntX * 16u + (sx & 7u) * 2u;
+                    const uint32_t gy0 = ntY * 16u + (sy & 7u) * 2u;
+                    auto applyWaterOrSand = [&](uint32_t gx, uint32_t gy, Rgba8& dst) noexcept {
+                        const uint32_t wx = gx & 63u, wy = gy & 63u;
+                        const uint32_t h = static_cast<uint32_t>(((wx * 2654435761u) ^ (wy * 2246822519u))) & 0xFFu;
+                        const bool isWaterPx = (dst.r < 75 && dst.b > dst.r + 40 && dst.b > dst.g + 20);
+                        const bool isSandPx = (scene == SceneKind::Overworld) && (dst.r > dst.b + 35 && dst.g >= 65 && dst.g <= 215);
+                        if (isWaterPx) {
+                            Rgba8 wc = dst;
+                            if (style == algol::core::GraphicStyle::PS2) {
+                                const bool caustic = (((wx / 3u + wy / 2u) % 5u == 0u) && ((wx + wy) & 1u) == 0u) || (h < 28u);
+                                wc = caustic ? Rgba8{40, 68, 200, 255} : ((h > 180u) ? Rgba8{8, 12, 92, 255} : Rgba8{20, 36, 148, 255});
+                            } else if (style == algol::core::GraphicStyle::PS4) {
+                                const bool ripple = ((wx + wy * 2u) % 6u == 0u) || (h < 32u);
+                                wc = ripple ? Rgba8{116, 140, 178, 255} : ((h > 175u) ? Rgba8{24, 40, 80, 255} : Rgba8{52, 76, 124, 255});
+                            } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
+                                const int wave = static_cast<int>(((wx * 2u + wy * 4u) & 31u)) - 16;
+                                wc = Rgba8{
+                                    static_cast<uint8_t>(std::clamp(38 + wave / 2, 0, 255)),
+                                    static_cast<uint8_t>(std::clamp(108 + wave, 0, 255)),
+                                    static_cast<uint8_t>(std::clamp(104 + wave, 0, 255)),
+                                    255
+                                };
+                            } else if (style == algol::core::GraphicStyle::Classic) {
+                                const bool glint = ((wx + wy * 3u) % 11u == 0u) && (h < 90u);
+                                wc = glint ? Rgba8{88, 192, 212, 255} : ((h > 185u) ? Rgba8{16, 62, 108, 255} : Rgba8{26, 98, 148, 255});
+                            }
+                            dst = (fade256 >= 255) ? wc : Rgba8{
+                                static_cast<uint8_t>((wc.r * fade256) >> 8),
+                                static_cast<uint8_t>((wc.g * fade256) >> 8),
+                                static_cast<uint8_t>((wc.b * fade256) >> 8), 255
+                            };
+                        } else if (isSandPx) {
+                            Rgba8 sc = dst;
+                            if (style == algol::core::GraphicStyle::PS2) {
+                                const bool ripple = ((wx + wy * 2u) % 9u == 0u) && (h < 130u);
+                                sc = ripple ? Rgba8{218, 178, 112, 255} : ((h > 205u) ? Rgba8{162, 118, 62, 255} : Rgba8{196, 152, 86, 255});
+                            } else if (style == algol::core::GraphicStyle::PS4) {
+                                sc = (h < 42u) ? Rgba8{220, 196, 150, 255} : ((h > 200u) ? Rgba8{124, 92, 58, 255} : Rgba8{180, 148, 100, 255});
+                            } else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) {
+                                const int dune = static_cast<int>(((wx * 3u + wy * 2u) & 31u)) - 16;
+                                sc = Rgba8{
+                                    static_cast<uint8_t>(std::clamp(206 + dune / 2, 0, 255)),
+                                    static_cast<uint8_t>(std::clamp(174 + dune / 2, 0, 255)),
+                                    static_cast<uint8_t>(std::clamp(110 + dune / 3, 0, 255)),
+                                    255
+                                };
+                            } else if (style == algol::core::GraphicStyle::Classic) {
+                                const bool ripple = ((wx + wy * 2u) % 8u == 0u);
+                                sc = ripple ? Rgba8{228, 188, 114, 255} : Rgba8{192, 148, 84, 255};
+                            }
+                            dst = (fade256 >= 255) ? sc : Rgba8{
+                                static_cast<uint8_t>((sc.r * fade256) >> 8),
+                                static_cast<uint8_t>((sc.g * fade256) >> 8),
+                                static_cast<uint8_t>((sc.b * fade256) >> 8), 255
+                            };
+                        }
+                    };
+                    applyWaterOrSand(gx0, gy0, c00);
+                    applyWaterOrSand(gx0 + 1u, gy0, c10);
+                    applyWaterOrSand(gx0, gy0 + 1u, c01);
+                    applyWaterOrSand(gx0 + 1u, gy0 + 1u, c11);
+                }
                 // Prevent isolated 1-tile masonry leaks (or all masonry outside Town scenes) while preserving black outlines!
                 if ((ov->flags & 0x20u) != 0u && (!allowMasonry || !masonryValid[ntY][ntX])) {
                     const uint16_t tid = entry & 0x01FFu;
@@ -966,23 +1373,30 @@ public:
                     c01 = resolveAssetPixel(&gen, gen.pixels[(oy0 + (vFlip ? 0u : 1u)) * 16u + ox0], false, pal1);
                     c11 = resolveAssetPixel(&gen, gen.pixels[(oy0 + (vFlip ? 0u : 1u)) * 16u + ox0 + (hFlip ? 0u : 1u)], false, pal1);
                 }
-                // Composite true style sprites: House (type=1, 64x64), Gray Dome (type=2, 64x64), Tree (type=3, 32x32)
+                // Composite true style sprites: House (1), Gray Dome (2), Tree (3), Shop (4), Church (5)
                 if (bldgType[ntY][ntX] != 0u) {
                     const uint8_t bt = bldgType[ntY][ntX];
-                    const auto& spr = (bt == 1u) ? houseSprite64 : ((bt == 2u) ? domeSprite64 : treeSprite32);
+                    const auto& spr = (bt == 1u) ? houseSprite64
+                                    : ((bt == 2u) ? domeSprite64
+                                    : ((bt == 4u) ? shopSprite64
+                                    : ((bt == 5u) ? churchSprite64 : treeSprite32)));
                     const int sDim = (bt == 3u) ? 32 : 64;
                     if (!spr.empty()) {
                         const int bw = static_cast<int>(bldgW[ntY][ntX]) * 16;
                         const int bh = static_cast<int>(bldgH[ntY][ntX]) * 16;
                         const int u0 = static_cast<int>(bldgLx[ntY][ntX]) * 16 + static_cast<int>((sx & 7u) * 2u);
                         const int v0 = static_cast<int>(bldgLy[ntY][ntX]) * 16 + static_cast<int>((sy & 7u) * 2u);
-                        Rgba8 grassCol{36, 120, 28, 255};
-                        if (style == algol::core::GraphicStyle::PS2) grassCol = Rgba8{22, 92, 26, 255};
-                        else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) grassCol = Rgba8{52, 138, 56, 255};
-                        else if (style == algol::core::GraphicStyle::Classic) grassCol = Rgba8{30, 118, 68, 255};
-                        auto blendFootprint = [&](int u, int v, Rgba8& dst) noexcept {
-                            if (bt != 3u) {
-                                if (!(dst.g > dst.r + 30 && dst.g > dst.b + 30)) dst = grassCol;
+                        const uint32_t gx0 = ntX * 16u + (sx & 7u) * 2u;
+                        const uint32_t gy0 = ntY * 16u + (sy & 7u) * 2u;
+                        auto blendFootprint = [&](int u, int v, uint32_t gx, uint32_t gy, Rgba8& dst) noexcept {
+                            // Erase old 8-bit building/tree pixels completely and lay seamless underlying terrain underneath
+                            // (uses grass in Palma/green towns; preserves Motavia sand or Dezoris ice when backdrop is non-green)
+                            const bool greenTerrain = (bdFinal.g >= bdFinal.r && bdFinal.g >= bdFinal.b && bdFinal.g > 40u) ||
+                                                      (dst.g > dst.r + 20 && dst.g > dst.b + 20);
+                            if (greenTerrain) {
+                                dst = sampleGrass64(gx, gy);
+                            } else if (bt != 3u) {
+                                dst = bdFinal;
                             }
                             const int su = std::clamp((u * sDim) / bw, 0, sDim - 1);
                             const int sv = std::clamp((v * sDim) / bh, 0, sDim - 1);
@@ -1004,10 +1418,10 @@ public:
                                 dst = blended;
                             }
                         };
-                        blendFootprint(u0, v0, c00);
-                        blendFootprint(u0 + 1, v0, c10);
-                        blendFootprint(u0, v0 + 1, c01);
-                        blendFootprint(u0 + 1, v0 + 1, c11);
+                        blendFootprint(u0, v0, gx0, gy0, c00);
+                        blendFootprint(u0 + 1, v0, gx0 + 1u, gy0, c10);
+                        blendFootprint(u0, v0 + 1, gx0, gy0 + 1u, c01);
+                        blendFootprint(u0 + 1, v0 + 1, gx0 + 1u, gy0 + 1u, c11);
                     }
                 }
                 if (c00.a > 0u) pixels[dstRow0 + dx] = c00;
@@ -1017,33 +1431,48 @@ public:
             }
         }
 
-        // 1b. Style 16:9 widescreen side margins (outside center 512px) so terrain/streets/walls match the active style seamlessly
-        if (sidePad > 0u) {
-            for (uint32_t hy = 0; hy < hdH; ++hy) {
-                const size_t row = static_cast<size_t>(hy) * hdW;
-                for (uint32_t hx = 0; hx < hdW; ++hx) {
-                    if (hx >= sidePad && hx < sidePad + SmsVdp::kWidth * 2u) continue;
-                    Rgba8& p = pixels[row + hx];
-                    if (p.g > p.r + 35 && p.g > p.b + 35) {
-                        const bool isDark = (p.g < 140);
-                        const bool isBright = (p.g >= 220 && p.r >= 60);
-                        if (style == algol::core::GraphicStyle::PS2) p = isDark ? Rgba8{12, 74, 16, 255} : (isBright ? Rgba8{48, 164, 44, 255} : Rgba8{22, 92, 26, 255});
-                        else if (style == algol::core::GraphicStyle::PS4) p = isDark ? Rgba8{16, 68, 16, 255} : (isBright ? Rgba8{68, 156, 42, 255} : Rgba8{36, 120, 28, 255});
-                        else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) p = isDark ? Rgba8{24, 92, 32, 255} : (isBright ? Rgba8{94, 194, 88, 255} : Rgba8{52, 138, 56, 255});
-                        else if (style == algol::core::GraphicStyle::Classic) p = isDark ? Rgba8{16, 66, 48, 255} : (isBright ? Rgba8{88, 184, 88, 255} : Rgba8{32, 122, 70, 255});
-                    } else if (p.b > p.r + 35 && p.b > 80) {
-                        if (style == algol::core::GraphicStyle::PS2) p = Rgba8{32, 112, 176, 255};
-                        else if (style == algol::core::GraphicStyle::PS4) p = Rgba8{96, 82, 68, 255};
-                        else if (style == algol::core::GraphicStyle::PS1Remake || style == algol::core::GraphicStyle::PS2Remake) p = Rgba8{84, 128, 164, 255};
-                        else if (style == algol::core::GraphicStyle::Classic) p = Rgba8{88, 66, 52, 255};
-                    } else if (p.r >= 70 && p.g >= 70 && p.b >= 70 && std::abs(int(p.r) - int(p.b)) <= 95) {
-                        const bool isHi = (p.r >= 220);
-                        if (style == algol::core::GraphicStyle::PS2) p = isHi ? Rgba8{192, 232, 242, 255} : Rgba8{138, 168, 186, 255};
-                        else if (style == algol::core::GraphicStyle::PS4) p = isHi ? Rgba8{226, 206, 172, 255} : Rgba8{158, 136, 108, 255};
-                        else if (style == algol::core::GraphicStyle::PS1Remake) p = isHi ? Rgba8{198, 232, 214, 255} : Rgba8{138, 172, 164, 255};
-                        else if (style == algol::core::GraphicStyle::PS2Remake) p = isHi ? Rgba8{204, 226, 246, 255} : Rgba8{134, 162, 192, 255};
-                        else if (style == algol::core::GraphicStyle::Classic) p = isHi ? Rgba8{236, 204, 158, 255} : Rgba8{166, 124, 84, 255};
+        // 1b. Style 16:9 widescreen side margins (outside center 512px) using exact tileMapBg + sampleGrass64 from wideEntriesBuf()
+        const auto& weBuf = wideEntriesBuf();
+        if (sidePad > 0u && !isBattleOrMenu && weBuf.size() == 342u * SmsVdp::kHeight) {
+            for (uint32_t wy = 0; wy < SmsVdp::kHeight; ++wy) {
+                const size_t dstRow0 = static_cast<size_t>(wy * 2u) * hdW;
+                const size_t dstRow1 = static_cast<size_t>(wy * 2u + 1u) * hdW;
+                for (uint32_t wx = 0; wx < 342u; ++wx) {
+                    if (wx >= 43u && wx < 43u + SmsVdp::kWidth) continue;
+                    const size_t dx = static_cast<size_t>(wx) * 2u;
+                    const WideEntry& w = weBuf[static_cast<size_t>(wy) * 342u + wx];
+                    if (w.entry == 0xFFFFu) {
+                        const uint32_t gx0 = wx * 2u, gy0 = wy * 2u;
+                        pixels[dstRow0 + dx] = sampleGrass64(gx0, gy0);
+                        pixels[dstRow0 + dx + 1u] = sampleGrass64(gx0 + 1u, gy0);
+                        pixels[dstRow1 + dx] = sampleGrass64(gx0, gy0 + 1u);
+                        pixels[dstRow1 + dx + 1u] = sampleGrass64(gx0 + 1u, gy0 + 1u);
+                        continue;
                     }
+                    const bool pal1 = (w.entry & 0x0800u) != 0u;
+                    const TileAsset16* ov = pal1 ? tileMapBg1[w.entry & 0x01FFu] : tileMapBg0[w.entry & 0x01FFu];
+                    if (!ov) continue;
+                    const bool hFlip = (w.entry & 0x0200u) != 0u;
+                    const bool vFlip = (w.entry & 0x0400u) != 0u;
+                    const uint32_t fy = vFlip ? (7u - w.subY) : w.subY;
+                    const uint32_t fx = hFlip ? (7u - w.subX) : w.subX;
+                    const uint32_t oy0 = fy * 2u;
+                    const uint32_t ox0 = fx * 2u;
+                    Rgba8 c00 = resolveAssetPixel(ov, ov->pixels[oy0 * 16u + ox0], false, pal1);
+                    Rgba8 c10 = resolveAssetPixel(ov, ov->pixels[oy0 * 16u + ox0 + (hFlip ? 0u : 1u)], false, pal1);
+                    Rgba8 c01 = resolveAssetPixel(ov, ov->pixels[(oy0 + (vFlip ? 0u : 1u)) * 16u + ox0], false, pal1);
+                    Rgba8 c11 = resolveAssetPixel(ov, ov->pixels[(oy0 + (vFlip ? 0u : 1u)) * 16u + ox0 + (hFlip ? 0u : 1u)], false, pal1);
+                    if ((ov->flags & 0x08u) != 0u) {
+                        const uint32_t gx0 = wx * 2u, gy0 = wy * 2u;
+                        c00 = sampleGrass64(gx0, gy0);
+                        c10 = sampleGrass64(gx0 + 1u, gy0);
+                        c01 = sampleGrass64(gx0, gy0 + 1u);
+                        c11 = sampleGrass64(gx0 + 1u, gy0 + 1u);
+                    }
+                    if (c00.a > 0u) pixels[dstRow0 + dx] = c00;
+                    if (c10.a > 0u) pixels[dstRow0 + dx + 1u] = c10;
+                    if (c01.a > 0u) pixels[dstRow1 + dx] = c01;
+                    if (c11.a > 0u) pixels[dstRow1 + dx + 1u] = c11;
                 }
             }
         }
