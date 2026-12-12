@@ -44,7 +44,32 @@ public:
 
     bool defaultFmEnabled_ = false;
     double mesetaMultiplier = 1.0;
+    double xpMultiplier = 1.0;
     bool preScaledMesetasThisFrame = false;
+    // Battle XP reward (RAM 0xC2D0, loaded from the enemy record at PC 0x60D3) is scaled BEFORE the game
+    // reads it for the victory message (PC 0x170D) and for AddXp + level-up (PC 0x1770).
+    bool xpRewardScaled_ = false;
+    uint16_t xpRewardScaledValue_ = 0;
+
+    // True when the ROM contains the known PS1 XP reward routines (hook can fully replace the RAM poller for XP).
+    bool xpHookAvailable() const noexcept {
+        return rom.size() > 0x1776u &&
+               rom[0x170D] == 0x2Au && rom[0x170E] == 0xD0u && rom[0x170F] == 0xC2u &&
+               rom[0x1710] == 0x22u && rom[0x1711] == 0xC5u && rom[0x1712] == 0xC2u &&
+               rom[0x1770] == 0x2Au && rom[0x1771] == 0xD0u && rom[0x1772] == 0xC2u && rom[0x1773] == 0x19u &&
+               rom[0x60D3] == 0x22u && rom[0x60D4] == 0xD0u && rom[0x60D5] == 0xC2u;
+    }
+
+    void scaleBattleXpReward() noexcept {
+        const uint16_t cur = static_cast<uint16_t>(ram[0x02D0u] | (static_cast<uint16_t>(ram[0x02D1u]) << 8));
+        if (cur == 0u) return;
+        if (xpRewardScaled_ && cur == xpRewardScaledValue_) return; // already scaled for this battle
+        const uint32_t scaled = algol::core::applyRewardMultiplier(cur, xpMultiplier, 65535u);
+        ram[0x02D0u] = static_cast<uint8_t>(scaled & 0xFFu);
+        ram[0x02D1u] = static_cast<uint8_t>((scaled >> 8) & 0xFFu);
+        xpRewardScaled_ = true;
+        xpRewardScaledValue_ = static_cast<uint16_t>(scaled);
+    }
     bool widescreen16x9 = false;
     algol::graphics::MetatileWidescreenCache widescreenCache{};
 
@@ -586,6 +611,13 @@ public:
                         ram[0x02DDu] = static_cast<uint8_t>(scaled & 0xFFu);
                         ram[0x02DEu] = static_cast<uint8_t>((scaled >> 8) & 0xFFu);
                         preScaledMesetasThisFrame = true;
+                    }
+                }
+                if (xpMultiplier != 1.0 && (pc == 0x170Du || pc == 0x1770u || pc == 0x60D3u) && xpHookAvailable()) {
+                    if (pc == 0x60D3u) {
+                        xpRewardScaled_ = false; // new enemy reward is about to be loaded
+                    } else {
+                        scaleBattleXpReward();
                     }
                 }
                 lineCycles += step();

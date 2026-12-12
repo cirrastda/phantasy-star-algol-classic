@@ -25,7 +25,7 @@ The QA Validator Agent must evaluate **Phantasy Star Algol Classic** using knowl
   - `4:3`: Left-anchored game + right cosmic-blue sidebar with Alis/Myau/Odin/Noah **portrait photos**, **`Level X`**, `HP`, `MP`, `EXP`, `MESETA`, and context-aware **Automap** (Overworld terrain + landmarks, Town, or 16×16 3D Dungeon map).
   - `16:9`: True unstretched `342×192` (`684×384` in 2× HD) extending the left/right edges of Camineet/Overworld/Dungeons — **never horizontally stretched**.
   - **7 Graphic Styles**: Visually distinct and **never blurry** on `PS1 Remake (Generation:1)` / `PS2 Remake (Generation:2)` / `Classic (HD-2D)`.
-  - **Multipliers (`0.5x`, `1x`, `2x`, `4x`)**: Battle victories visibly multiply XP and Mesetas (while keeping New Game starting 50 Mesetas untouched).
+  - **Multipliers (`0.5x`, `1x`, `2x`, `4x`)**: Battle victories visibly multiply XP and Mesetas. PS1 New Game starts with **0 Mesetas** (the "50 Mesetas" is the **first treasure chest of the first dungeon**, NOT a starting value). See `docs/todo-meseta-multiplier-mode.md` for the planned `Battles Only / Any Meseta Gained` option.
   - **Saves**: Autosave + 20 manual slots, accurate town name (`Camineet` when in Camineet), overwrite prompt when saving to an occupied slot.
 
 ## 2. Phantasy Star II (Mega Drive, 1989) & IV (Mega Drive, 1993)

@@ -455,6 +455,132 @@ int main() {
         assert(algol::hooks::ps4::readBe32(ps4Ram, algol::hooks::ps4::addr::kPartyBase + algol::hooks::ps4::addr::kOffXp) == 100u);
     }
 
+    // ---- QA hardening: XP/Meseta multiplier matrix across PS1 / PS2 / PS4 live scalers ----
+    {
+        const double kMults[4] = {0.5, 1.0, 2.0, 4.0};
+        auto expectedGain = [](uint32_t base, double m) -> uint32_t {
+            return m == 1.0 ? base : algol::core::applyRewardMultiplier(base, m);
+        };
+
+        // PS1 scaler (SMS RAM, 16-bit LE)
+        namespace p1 = algol::hooks::ps1;
+        auto rd16 = [](const std::array<uint8_t, 8192>& r, uint16_t a) {
+            return static_cast<uint16_t>(r[a & 0x1FFFu] | (r[(a + 1u) & 0x1FFFu] << 8));
+        };
+        auto wr16 = [](std::array<uint8_t, 8192>& r, uint16_t a, uint16_t v) {
+            r[a & 0x1FFFu] = static_cast<uint8_t>(v & 0xFFu);
+            r[(a + 1u) & 0x1FFFu] = static_cast<uint8_t>(v >> 8);
+        };
+        const uint16_t xp0Addr = static_cast<uint16_t>(p1::addr::kPartyBase + p1::addr::kOffXpLow);
+        for (double m : kMults) {
+            std::array<uint8_t, 8192> ram{};
+            p1::Ps1LiveRewardScaler sc{};
+            UserSettings s{};
+            s.xpMultiplier = m;
+            s.mesetaMultiplier = m;
+            ram[p1::addr::kGameMode & 0x1FFFu] = 0x08u;
+            wr16(ram, p1::addr::kMesetasLow, 200u);
+            wr16(ram, xp0Addr, 100u);
+            sc.reset(ram);
+            sc.update(ram, s); // no change -> nothing scaled
+            assert(rd16(ram, p1::addr::kMesetasLow) == 200u && rd16(ram, xp0Addr) == 100u);
+            wr16(ram, p1::addr::kMesetasLow, 210u); // +10
+            wr16(ram, xp0Addr, 105u);               // +5
+            sc.update(ram, s);
+            assert(rd16(ram, p1::addr::kMesetasLow) == 200u + expectedGain(10u, m));
+            assert(rd16(ram, xp0Addr) == 100u + expectedGain(5u, m));
+        }
+        // PS1 guard: init/title/intro modes 0x00..0x07 (saved mode < 0x08) must never be scaled
+        for (uint8_t mode = 0; mode < 0x08u; ++mode) {
+            std::array<uint8_t, 8192> ram{};
+            p1::Ps1LiveRewardScaler sc{};
+            UserSettings s{};
+            s.xpMultiplier = 4.0;
+            s.mesetaMultiplier = 4.0;
+            ram[p1::addr::kGameMode & 0x1FFFu] = mode;
+            sc.reset(ram);
+            wr16(ram, p1::addr::kMesetasLow, 50u);
+            wr16(ram, xp0Addr, 7u);
+            sc.update(ram, s);
+            assert(rd16(ram, p1::addr::kMesetasLow) == 50u && rd16(ram, xp0Addr) == 7u);
+        }
+        // PS1 battle (mode < 0x08 but saved gameplay mode >= 0x08) must still scale
+        {
+            std::array<uint8_t, 8192> ram{};
+            p1::Ps1LiveRewardScaler sc{};
+            UserSettings s{};
+            s.xpMultiplier = 4.0;
+            s.mesetaMultiplier = 4.0;
+            ram[p1::addr::kGameMode & 0x1FFFu] = 0x04u;
+            ram[p1::addr::kSavedGameMode & 0x1FFFu] = 0x0Bu;
+            sc.reset(ram);
+            wr16(ram, p1::addr::kMesetasLow, 10u);
+            wr16(ram, xp0Addr, 5u);
+            sc.update(ram, s);
+            assert(rd16(ram, p1::addr::kMesetasLow) == 40u && rd16(ram, xp0Addr) == 20u);
+        }
+        // PS1 no double-multiplication when the 0x2925 hook already scaled Mesetas this frame
+        {
+            std::array<uint8_t, 8192> ram{};
+            p1::Ps1LiveRewardScaler sc{};
+            UserSettings s{};
+            s.xpMultiplier = 4.0;
+            s.mesetaMultiplier = 4.0;
+            ram[p1::addr::kGameMode & 0x1FFFu] = 0x08u;
+            sc.reset(ram);
+            wr16(ram, p1::addr::kMesetasLow, 40u); // already scaled by hook
+            wr16(ram, xp0Addr, 5u);
+            sc.update(ram, s, true);
+            assert(rd16(ram, p1::addr::kMesetasLow) == 40u && rd16(ram, xp0Addr) == 20u);
+        }
+
+        // PS2 / PS4 scalers (big-endian 32-bit): full multiplier matrix + warmup guard
+        for (double m : kMults) {
+            UserSettings s{};
+            s.xpMultiplier = m;
+            s.mesetaMultiplier = m;
+            {
+                std::array<uint8_t, 65536> ram{};
+                namespace p2 = algol::hooks::ps2;
+                ram[p2::addr::kCharBase + p2::addr::kOffMaxHp + 1u] = 38u;
+                ram[p2::addr::kCharBase + p2::addr::kOffLevel] = 1u;
+                p2::writeBe32(ram, p2::addr::kMesetas, 200u);
+                p2::Ps2LiveRewardScaler sc{};
+                sc.reset(ram);
+                // Warmup guard: first frames after activation must never scale (New Game / load)
+                sc.update(ram, s);
+                p2::writeBe32(ram, p2::addr::kMesetas, 300u);
+                sc.update(ram, s);
+                assert(p2::readBe32(ram, p2::addr::kMesetas) == 300u);
+                sc.forceWarmupForTest();
+                p2::writeBe32(ram, p2::addr::kMesetas, 310u);
+                p2::writeBe32(ram, p2::addr::kCharBase + p2::addr::kOffXp, 7u);
+                sc.update(ram, s);
+                assert(p2::readBe32(ram, p2::addr::kMesetas) == 300u + expectedGain(10u, m));
+                assert(p2::readBe32(ram, p2::addr::kCharBase + p2::addr::kOffXp) == expectedGain(7u, m));
+            }
+            {
+                std::array<uint8_t, 65536> ram{};
+                namespace p4 = algol::hooks::ps4;
+                ram[p4::addr::kPartyBase + p4::addr::kOffMaxHp + 1u] = 42u;
+                ram[p4::addr::kPartyBase + p4::addr::kOffLevel] = 1u;
+                p4::writeBe32(ram, p4::addr::kMesetas, 500u);
+                p4::writeBe32(ram, p4::addr::kPartyBase + p4::addr::kOffXp, 2457u);
+                p4::Ps4LiveRewardScaler sc{};
+                sc.reset(ram);
+                sc.update(ram, s); // activation baseline: starting 500 / 2457 must stay untouched
+                assert(p4::readBe32(ram, p4::addr::kMesetas) == 500u);
+                assert(p4::readBe32(ram, p4::addr::kPartyBase + p4::addr::kOffXp) == 2457u);
+                sc.forceWarmupForTest();
+                p4::writeBe32(ram, p4::addr::kMesetas, 516u);
+                p4::writeBe32(ram, p4::addr::kPartyBase + p4::addr::kOffXp, 2477u);
+                sc.update(ram, s);
+                assert(p4::readBe32(ram, p4::addr::kMesetas) == 500u + expectedGain(16u, m));
+                assert(p4::readBe32(ram, p4::addr::kPartyBase + p4::addr::kOffXp) == 2457u + expectedGain(20u, m));
+            }
+        }
+    }
+
     std::cout << "[C++ Tests] All Algol Phases 0-6.3 (PS1 + PS2 + PS4) tests passed!\n";
     return 0;
 }

@@ -19,7 +19,7 @@
   },
   "allowedValues": {
     "languages": ["pt-BR", "en-US", "ja-JP"],
-    "graphicStyles": ["original", "ps1", "ps2", "ps4", "ps2_remake", "classic"],
+    "graphicStyles": ["original", "ps1", "ps2", "ps4", "ps1_remake", "ps2_remake", "classic"],
     "scanlines": ["off", "subtle", "classic", "strong"],
     "aspectRatios": ["4:3", "16:9"],
     "multipliers": [0.5, 1.0, 2.0, 4.0]

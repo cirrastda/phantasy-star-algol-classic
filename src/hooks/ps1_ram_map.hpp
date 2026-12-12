@@ -349,14 +349,16 @@ public:
     void update(
         std::array<uint8_t, 8192>& ram,
         const algol::core::UserSettings& settings,
-        bool mesetasAlreadyScaled = false
+        bool mesetasAlreadyScaled = false,
+        bool xpAlreadyScaled = false // true when the Z80 battle-XP hook (0x170D/0x1770) handles XP before the game uses it
     ) noexcept {
         if (!initialized_) { reset(ram); return; }
 
         const uint8_t curMode = ram[addr::kGameMode & 0x1FFFu];
         const uint8_t savedMode = ram[addr::kSavedGameMode & 0x1FFFu];
-        if (curMode == 0x00u && savedMode == 0x00u) {
-            // Do not scale New Game / Title Screen initialization values
+        // Battle/menu modes can be < 0x08 (e.g. 0x04) but then kSavedGameMode holds the real gameplay mode (>= 0x08).
+        if (curMode < 0x08u && savedMode < 0x08u) {
+            // Do not scale New Game / Title Screen / intro (modes 0x00..0x07) initialization values
             reset(ram);
             return;
         }
@@ -375,7 +377,7 @@ public:
         for (uint8_t i = 0; i < 4u; ++i) {
             const uint16_t xpAddr = static_cast<uint16_t>(addr::kPartyBase + i * addr::kPartyStride + addr::kOffXpLow);
             const uint16_t curXp = read16(ram, xpAddr);
-            if (curXp > lastXp_[i] && (curXp - lastXp_[i]) < 10000u && settings.xpMultiplier != 1.0) {
+            if (!xpAlreadyScaled && curXp > lastXp_[i] && (curXp - lastXp_[i]) < 10000u && settings.xpMultiplier != 1.0) {
                 const uint32_t baseGain = curXp - lastXp_[i];
                 const uint32_t scaledGain = algol::core::applyRewardMultiplier(baseGain, settings.xpMultiplier, 65535u);
                 const uint16_t nextXp = static_cast<uint16_t>(std::min<uint32_t>(65535u, lastXp_[i] + scaledGain));

@@ -22,6 +22,7 @@ test('default_settings.json defines all required options and defaults', () => {
     'ps1',
     'ps2',
     'ps4',
+    'ps1_remake',
     'ps2_remake',
     'classic',
   ]);

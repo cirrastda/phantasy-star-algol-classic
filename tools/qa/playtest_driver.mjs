@@ -380,7 +380,9 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
       // 8. Set 4x XP & Meseta multipliers, exit Camineet walled zone via Chunk 3 (y=5..7) gate onto open grass (avoiding forest/Owl Bear), and fight a real battle
       proc.stdin.write('SET_MULT 4 4\n');
       await waitForPrefix('QA_ACK|SET_MULT|');
+      // NOTE: no RAM injection here. The multiplier must be validated on REAL progression from 0 EXP.
       const xp0 = st.alisXp;
+      const lv0 = st.alisLv;
       const m0 = st.mesetas;
       let sawBattle = false;
       st = await step(144, INPUT_DOWN);
@@ -408,10 +410,15 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
           st = await step(4, INPUT_B);
           st = await step(10, 0);
         }
+        const vic = await step(1, 0, [], '12d_ps1_victory_msg.png'); // victory dialog moment (inspect visually)
         st = await step(45, 0, [], '13_after_battle.png');
         const xpDelta = st.alisXp - xp0;
         const mesetaDelta = st.mesetas - m0;
-        record('battle_4x_rewards', xpDelta >= 4 && mesetaDelta >= 4, st, `xp:${xp0}->${st.alisXp} (+${xpDelta}) meseta:${m0}->${st.mesetas} (+${mesetaDelta})`);
+        record('battle_4x_rewards', xpDelta >= 4 && xpDelta % 4 === 0 && mesetaDelta >= 4, st, `xp:${xp0}->${st.alisXp} (+${xpDelta}) meseta:${m0}->${st.mesetas} (+${mesetaDelta})`);
+        // Invariant seen in the player's bug report: EXP >= 20 with Level 1 ("ALIS PRECISA DE 65532 PTS")
+        record('ps1_battle1_level_consistent',
+          !(st.alisXp >= 20 && st.alisLv < 2) && st.alisXp < 5000 && vic.alisXp === st.alisXp,
+          st, `lv:${lv0}->${st.alisLv} xp=${st.alisXp} xpAtVictory=${vic.alisXp}`);
 
         // 9. Dismiss any post-battle text until back on Overworld, then open COND/MAGC menu in PS2 style
         for (let w = 0; w < 8 && st.gameMode !== 0x08 && st.gameMode !== 0x09; w++) {
@@ -428,6 +435,46 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
           qMenu = inspectUiHudClean(menuPs2.screenshot);
         }
         record('menu_ps2_hud_clean', qMenu.whiteTextPx >= 80 && qMenu.royalBlueBgPx >= 200 && qMenu.yellowBorderLeakPx === 0, menuPs2, `whiteUi=${qMenu.whiteTextPx} royalBlue=${qMenu.royalBlueBgPx} yellowLeak=${qMenu.yellowBorderLeakPx}`);
+
+        // 10. REAL multi-battle progression at 4x from 0 EXP (no RAM injection of XP): level must follow the multiplied XP
+        await step(15, 0, [VK_F1]);
+        for (let c = 0; c < 3; c++) { await step(10, INPUT_B); await step(10, 0); }
+        st = await step(2, 0);
+        const prog = [{ battle: 1, xp: st.alisXp, lv: st.alisLv }];
+        let progBad = '';
+        const checkProg = (n) => {
+          const last = prog[prog.length - 2] || { xp: 0, lv: 1 };
+          const cur = prog[prog.length - 1];
+          if (cur.xp >= 20 && cur.lv < 2) progBad ||= `battle${n}: xp=${cur.xp} but level=${cur.lv}`;
+          if (cur.xp > 20000) progBad ||= `battle${n}: xp overflow ${cur.xp}`;
+          if (cur.lv < last.lv) progBad ||= `battle${n}: level decreased ${last.lv}->${cur.lv}`;
+          if (cur.xp < last.xp) progBad ||= `battle${n}: xp decreased ${last.xp}->${cur.xp}`;
+        };
+        checkProg(1);
+        for (let b = 2; b <= 8 && !progBad && st.alisLv < 4; b++) {
+          // survival aid only (HP, never XP): refill Alis HP to max so the grind can continue
+          proc.stdin.write(`POKE C401 ${st.alisMaxHp.toString(16)}\n`);
+          await waitForPrefix('QA_ACK|POKE|');
+          let found = false;
+          for (let i = 0; i < 80; i++) {
+            st = await step(16, (i % 2 === 0) ? INPUT_UP : INPUT_DOWN);
+            if (st.gameMode !== 0x08 && st.gameMode !== 0x09) { found = true; break; }
+          }
+          if (!found) break;
+          const shot = `14_ps1_prog_battle${b}.png`;
+          for (let k = 0; k < 400; k++) {
+            st = await step(4, INPUT_B);
+            st = await step(10, 0, [], k === 40 ? shot : '-');
+            if (k > 6 && (st.gameMode === 0x08 || st.gameMode === 0x09)) break;
+            if (st.alisHp <= 0) break;
+          }
+          st = await step(45, 0, [], `15_ps1_prog_after${b}.png`);
+          prog.push({ battle: b, xp: st.alisXp, lv: st.alisLv });
+          checkProg(b);
+        }
+        record('ps1_multi_battle_progression_4x',
+          !progBad && prog.length >= 3 && prog[prog.length - 1].lv >= 2,
+          st, `${progBad || 'ok'} | ${prog.map((p) => `b${p.battle}:xp${p.xp}/Lv${p.lv}`).join(' ')}`);
       } else {
         record('battle_4x_rewards', false, st, 'no_random_encounter_on_open_grass');
       }

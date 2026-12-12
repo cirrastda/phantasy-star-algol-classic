@@ -282,6 +282,36 @@ int main(int argc, char** argv) {
         emit("xp_meseta_multipliers", guardOk && scaleOk,
              "guard=" + std::string(guardOk ? "ok" : "fail") + " 4x_scale=" + std::string(scaleOk ? "ok" : "fail"));
 
+        // 5b. PS1 battle-XP hook: the reward (RAM 0xC2D0) must be scaled BEFORE the game reads it for the
+        // victory message (PC 0x170D) and for AddXp + level-up (PC 0x1770). A post-frame RAM poll is NOT enough:
+        // it showed the original XP in the dialog and broke level-ups ("ALIS PRECISA DE 65532 PTS").
+        {
+            algol::runtime::SmsMachine hx{};
+            hx.rom = machine.rom;
+            const bool avail = hx.xpHookAvailable();
+            bool msgOk = false, addOk = false, onceOk = false;
+            if (avail) {
+                algol::graphics::VdpFrameLayers hxLayers{};
+                hx.xpMultiplier = 4.0;
+                hx.ram[0x02D0u] = 5u; hx.ram[0x02D1u] = 0u; // enemy XP reward = 5
+                hx.pc = 0x170Du;                            // victory-message read
+                hx.runFrame(hxLayers);
+                msgOk = (hx.ram[0x02D0u] == 20u && hx.ram[0x02D1u] == 0u);
+                hx.pc = 0x1770u;                            // AddXp read (same battle): must NOT scale again
+                hx.runFrame(hxLayers);
+                onceOk = (hx.ram[0x02D0u] == 20u);
+                hx.pc = 0x60D3u;                            // next enemy reward load re-arms the hook
+                hx.runFrame(hxLayers);
+                hx.ram[0x02D0u] = 3u; hx.ram[0x02D1u] = 0u;
+                hx.pc = 0x1770u;
+                hx.runFrame(hxLayers);
+                addOk = (hx.ram[0x02D0u] == 12u);
+            }
+            emit("ps1_battle_xp_hook_before_use", avail && msgOk && onceOk && addOk,
+                 "available=" + std::string(avail ? "yes" : "no") + " msg_scaled=" + std::string(msgOk ? "ok" : "fail") +
+                 " no_double=" + std::string(onceOk ? "ok" : "fail") + " rearm=" + std::string(addOk ? "ok" : "fail"));
+        }
+
         // 6. Town Name & Landmarks Baseline
         mTest.ram[algol::hooks::ps1::addr::kLocationId & 0x1FFFu] = 0x04u;
         mTest.ram[algol::hooks::ps1::addr::kSavedOverworldX & 0x1FFFu] = 0u;
@@ -700,6 +730,14 @@ int main(int argc, char** argv) {
                         ofs << "\n  ]\n}\n";
                     }
                     std::cout << "QA_ACK|DUMP_MAP|" << outPath << "\n" << std::flush;
+                } else if (line.rfind("POKE ", 0) == 0) {
+                    // QA only: POKE <addrHex> <byteHex>. PS1: SMS RAM address (0xC000..0xDFFF). PS2/PS4: offset in 64 KiB work RAM.
+                    unsigned int pa = 0, pv = 0;
+                    if (sscanf(line.c_str() + 5, "%x %x", &pa, &pv) == 2) {
+                        if (activeGame == algol::core::GameId::PS1) machine.ram[pa & 0x1FFFu] = static_cast<uint8_t>(pv);
+                        else activeMd().ram[pa & 0xFFFFu] = static_cast<uint8_t>(pv);
+                    }
+                    std::cout << "QA_ACK|POKE|" << std::hex << pa << "|" << pv << std::dec << "\n" << std::flush;
                 } else if (line.rfind("DUMP_MD_RAM ", 0) == 0) {
                     const std::string outPath = line.substr(12);
                     std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
@@ -1015,6 +1053,7 @@ int main(int argc, char** argv) {
                 if (activeGame == algol::core::GameId::PS1) {
                     machine.applySoundMode(settings.soundMode);
                     machine.mesetaMultiplier = settings.mesetaMultiplier;
+                    machine.xpMultiplier = settings.xpMultiplier;
                     machine.widescreen16x9 = (settings.aspectRatio == algol::core::AspectRatio::Ratio16x9);
                     machine.input.setMask(win.pollInputMask() | joyMask);
                     if (startBtn || win.consumeKeyJustPressed('P')) {
@@ -1022,7 +1061,7 @@ int main(int argc, char** argv) {
                     }
                     if (!machine.rom.empty()) {
                         machine.runFrame(layers);
-                        rewardScaler.update(machine.ram, settings, machine.preScaledMesetasThisFrame);
+                        rewardScaler.update(machine.ram, settings, machine.preScaledMesetasThisFrame, machine.xpHookAvailable());
                         machine.audio.mixFrame(audioFrameBuf);
                         audioOut.submitFrame(audioFrameBuf);
                     } else {

@@ -21,15 +21,16 @@ Until the user explicitly removes this requirement:
      - Are `PS1 Remake (Generation:1)` and `Classic (HD-2D)` visibly distinct and sharp (not blurry)?
      - In `16:9` (`07_camineet_16x9_classic.png`), is the scene extended horizontally without stretching Alis or buildings?
      - Does `08_save_overwrite_prompt.png` show the overwrite confirmation dialog cleanly?
-3. **Present Report for User Approval (REQUIRED)**:
-   - Present the **QA Report** directly to the user in the chat channel with:
-     - Overall status (`PASS` / `FAIL`)
-     - Table of all baselines checked, measured values, and `PASS`/`FAIL`
-     - Exact reproduction steps & affected files/symbols for any `FAIL`
-   - **STOP and wait for the user to approve the report** before any developer fixes are applied or before triggering a re-test cycle.
-   - The user may approve all findings, approve a subset, add manual observations, or interrupt/stop the cycle at any time.
+3. **Present Report for User Approval (REQUIRED for general QA runs)**:
+    - Present the **QA Report** directly to the user in the chat channel with:
+      - Overall status (`PASS` / `FAIL`)
+      - Table of all baselines checked, measured values, and `PASS`/`FAIL`
+      - Exact reproduction steps & affected files/symbols for any `FAIL`
+    - **STOP and wait for the user to approve the report** before any developer fixes are applied or before triggering a re-test cycle.
+    - The user may approve all findings, approve a subset, add manual observations, or interrupt/stop the cycle at any time.
+    - **EXCEPTION — User-Reported Bug Cycle (autonomous, no questions)**: when the user reports a specific bug, or asks for an analysis and a defect is found in it, the user's request IS the approval. The agent MUST run the full loop **without asking for confirmation between steps**: reproduce -> root-cause -> fix -> rebuild -> add/strengthen the automated test that would have caught it -> re-test (`ctest`, `npm test`, `--qa-audit`, real playtest + screenshot inspection) -> repeat until the reported bug is **proven resolved** with observed evidence (screenshots / measured values). Only stop early if truly BLOCKED (missing ROM, tool failure) and report the exact blocker. Finish with a single report of what was fixed and the evidence. Unrelated new findings discovered along the way are reported (not silently fixed) for approval.
 4. **Re-Test After Fixes**:
-   - Once the developer agent finishes fixing the approved items and rebuilds, re-run `node tools/qa/run_qa_validator.mjs` and present the new QA Report to the user for approval.
+    - Once the developer agent finishes fixing the approved items and rebuilds, re-run `node tools/qa/run_qa_validator.mjs` and present the new QA Report to the user for approval (in the User-Reported Bug Cycle, keep looping instead, per the exception above).
 
 ---
 

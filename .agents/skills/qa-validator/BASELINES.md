@@ -47,6 +47,8 @@ Every QA validation run MUST verify the game against these exact baselines. Any 
 - **Allowed Values**: `0.5x`, `1x`, `2x`, `4x` with deterministic `round()` and minimum `1` when `base > 0`.
 - **Guards**: Must NOT multiply starting New Game values while `gameMode < 0x08` (Title Screen / Init).
 - **Battle Rewards**: `0x2925` Z80 hook scales Mesetas before victory dialog & `AddMesetas` without double-multiplying.
+- **PS1 Guard (implemented)**: the live scaler ignores gains while `gameMode < 0x08 && savedGameMode < 0x08` (title/intro/init). Battle modes (e.g. `0x04` with saved `0x0B`) DO scale. PS1 New Game starts with `0` Mesetas (the `50` belongs to the first dungeon chest).
+- **TODO (not implemented)**: Option `Aplicar Multiplicador de Mesetas: Somente em batalhas / Qualquer Meseta ganha` (default `Somente em batalhas`) + A/B `1x` vs `4x` battle tests. Full spec: `docs/todo-meseta-multiplier-mode.md`. Today's behavior is effectively `Qualquer Meseta ganha` (a non-battle `+100` became `+400` in the PS4 playtest).
 
 ## 7. Save / Load / Autosave & Menus
 - **Producer Logos & Splash**: Producer logos sequence (`assets/logos/cirrastec.png` -> `canaldodudu.png` -> `cirrasretrogames.png`) on `#000000` plays before the title Splash screen on startup; `ESC` (keyboard) and `Select / Share / Back` (joystick `OpenMenu`) open/close the Algol Pause/Options Overlay across all 3 games, while `Start` maps natively to **Master System PAUSE (NMI `0x0066`)** in PS1 and **Mega Drive Start** in PS2/PS4; "Voltar ao Menu Principal" stops the active game session cleanly.

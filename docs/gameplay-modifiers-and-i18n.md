@@ -38,3 +38,9 @@ Um dos diferenciais do **Phantasy Star Algol Classic** é que o usuário pode fo
 3. **Overlay de Tradução In-Game (Non-Destructive Hook)**:
    - Quando o idioma selecionado pelo usuário **difere** do idioma nativo da ROM (ou quando o usuário ativa a tradução unificada), o runtime intercepta o ponteiro de diálogo/menu no momento da renderização de texto (via tabela de IDs de string por jogo) e substitui o texto em memória pela entrada correspondente do pacote de tradução (`locales/rom_overlays/<game>/<lang>.json`), usando fonte Unicode/acentuação completa (incluindo `á, é, í, ó, ú, ã, õ, ç` em Português e Hiragana/Katakana/Kanji em Japonês).
    - A ROM original em disco **jamais é modificada**.
+
+
+## TODO: Meseta multiplier scope option
+
+Planned option **Aplicar Multiplicador de Mesetas** (**Somente em batalhas** default / **Qualquer Meseta ganha**). Not implemented yet. Complete specification, test matrix and definition of done: [todo-meseta-multiplier-mode.md](todo-meseta-multiplier-mode.md).
+
