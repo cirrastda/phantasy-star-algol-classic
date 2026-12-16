@@ -42,11 +42,17 @@ Every QA validation run MUST verify the game against these exact baselines. Any 
 ## 5. Audio
 - **WaveOut PCM Output**: Active audio during gameplay (non-zero PCM amplitude after boot).
 - **Sound Modes**: `Original`, `Always PSG (SN76489)`, `Always FM (YM2413)`.
+  - `SmsMachine` latches port `0xF2` (`portF2`) so native Japanese/FM-patched ROMs pass the `0x03AE..0x03BF` YM2413 hardware detection loop (`C == 7`).
+  - When playing a Western/Brazilian PSG-only PS1 ROM in `Always FM`, the runtime mirrors `0xC004` music/SFX commands into the optional Japanese YM2413 FM Co-Processor (Bank `0x0C` `0x8000`/`0x8052`, when `Phantasy_Star_(Japan).sms` is present locally) for authentic YM2413 FM audio, and falls back to 2-operator PSG→FM synthesis otherwise (never silently reverting to raw PSG).
+  - On Mega Drive (PS2 / PS4), `Original` and `Always FM` both preserve the full native soundtrack (`YM2612 FM + SN76489 PSG`), while `Always PSG` plays the **complete soundtrack in an 8-bit PSG demake mode** (`Ym2612Fm::stepSamplePsgDemake`: all 6 YM2612 channels synthesized as SN76489-style 50% square waves + LFSR noise for DAC drums, mixed with native PSG).
+- **Menu Soundtrack**: `assets/musics/storming_the_glass_fortress.mp3` loops via `Win32MenuBgmPlayer` on `SplashScreen`, `MainMenu`, `OptionsMenu`, `GameStartMenu`, and `SaveSlotMenu` (when opened from MainMenu), and stops immediately upon entering gameplay (`PlayingGame` / `TransitionScreen`).
 
 ## 6. Gameplay Multipliers (XP & Mesetas)
 - **Allowed Values**: `0.5x`, `1x`, `2x`, `4x` with deterministic `round()` and minimum `1` when `base > 0`.
 - **Guards**: Must NOT multiply starting New Game values while `gameMode < 0x08` (Title Screen / Init).
 - **Battle Rewards**: `0x2925` Z80 hook scales Mesetas before victory dialog & `AddMesetas` without double-multiplying.
+- **XP Ordering**: in all three games the scaled reward must feed the victory text, party XP addition, and level-up threshold. PS1 hooks `0xC2D0` before `0x170D`/`0x1770` (re-armed at `0x60D3`); PS2 hooks post-division per-character `D0` at `0x00F2CC` (before `$DE6A` dialog write and `0x00F2E8` `ADD.L`, avoiding `DIVU.W` overflow and `+1` drift); PS4 hooks post-division per-character `D1` at `0x003042`. A post-frame fallback is disabled for the whole ROM when its instruction signature is available.
+- **Level Progression Playtest**: verify displayed victory XP matches the scaled XP (`ps1MsgNum` in PS1, `ps2MsgNum` in PS2, hook telemetry in PS4), stop attacking as soon as XP changes, dismiss only reward text until returning to the Overworld, and fail if the route enters a native save/name screen. PS1 `4x` must reach `Lv2` (Alis), PS2 `4x` must reach `Lv2` (Nei), and PS4 `4x` must reach `Lv2` (Chaz) in real battle progression.
 - **PS1 Guard (implemented)**: the live scaler ignores gains while `gameMode < 0x08 && savedGameMode < 0x08` (title/intro/init). Battle modes (e.g. `0x04` with saved `0x0B`) DO scale. PS1 New Game starts with `0` Mesetas (the `50` belongs to the first dungeon chest).
 - **TODO (not implemented)**: Option `Aplicar Multiplicador de Mesetas: Somente em batalhas / Qualquer Meseta ganha` (default `Somente em batalhas`) + A/B `1x` vs `4x` battle tests. Full spec: `docs/todo-meseta-multiplier-mode.md`. Today's behavior is effectively `Qualquer Meseta ganha` (a non-battle `+100` became `+400` in the PS4 playtest).
 
@@ -54,7 +60,7 @@ Every QA validation run MUST verify the game against these exact baselines. Any 
 - **Producer Logos & Splash**: Producer logos sequence (`assets/logos/cirrastec.png` -> `canaldodudu.png` -> `cirrasretrogames.png`) on `#000000` plays before the title Splash screen on startup; `ESC` (keyboard) and `Select / Share / Back` (joystick `OpenMenu`) open/close the Algol Pause/Options Overlay across all 3 games, while `Start` maps natively to **Master System PAUSE (NMI `0x0066`)** in PS1 and **Mega Drive Start** in PS2/PS4; "Voltar ao Menu Principal" stops the active game session cleanly.
 - **Start Menu**: `Continuar Jogo` only appears when a save exists for the active game (`PS1`/`PS2`/`PS4`); `Carregar Jogo` lists Autosave + 20 manual slots independently per game.
 - **Overwrite Confirmation**: Saving to an already-occupied manual slot MUST prompt `SOBRESCREVER SAVE?` (defaulting to `Não, Cancelar`).
-- **Location Accuracy**: `townNameForRam` must report `"Camineet"` in Camineet (not `"Eppi"` or `"Baya Malay"`).
+- **Location Accuracy**: `townNameForRam` and `planetForRam` must use ROM-verified `kLocationId` (`0xC309`, table `0x0DC1`/`0xE935`) as primary source of truth: `"Camineet"` on `"Palma"` (`82, 44`), Motavia Spaceport (`0x10`) / Paseo (`0x0E`) on `"Motavia"` (`100, 32`) — never misreporting Motavia as `"Eppi - Palma"` — and Aukba (`0x13`) / Skure (`0x14`) on `"Dezoris"`.
 - **Localization**: `pt-BR`, `en-US`, `ja-JP` UI & ROM overlay tables synchronized.
 
 ## 8. Phantasy Star II & Phantasy Star IV (Mega Drive Static Recomp)

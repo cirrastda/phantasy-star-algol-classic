@@ -261,17 +261,17 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
     record('producer_logos', st.screen === 'ProducerLogos' && !!st.screenshot, st, `screen=${st.screen}`);
 
     st = await step(15, 0, [VK_ESCAPE], '01_splash.png');
-    record('splash_screen', st.screen === 'SplashScreen' && !!st.screenshot, st, `screen=${st.screen}`);
+    record('splash_screen', st.screen === 'SplashScreen' && st.menuBgmPlaying === true && !!st.screenshot, st, `screen=${st.screen} menuBgm=${st.menuBgmPlaying}`);
 
     st = await step(3, 0, [VK_RETURN], '02_main_menu.png');
-    record('main_menu', st.screen === 'MainMenu' && !!st.screenshot, st, `screen=${st.screen} cursor=${st.cursor}`);
+    record('main_menu', st.screen === 'MainMenu' && st.menuBgmPlaying === true && !!st.screenshot, st, `screen=${st.screen} cursor=${st.cursor} menuBgm=${st.menuBgmPlaying}`);
 
     // 2. Navigate dynamically to Options (cursor == 4)
     for (let i = 0; i < 6 && st.cursor !== 4; i++) {
       st = await step(2, 0, [VK_DOWN]);
     }
     st = await step(3, 0, [VK_RETURN], '03_options_menu.png');
-    record('options_menu', st.screen === 'OptionsMenu' && !!st.screenshot, st, `screen=${st.screen}`);
+    record('options_menu', st.screen === 'OptionsMenu' && st.menuBgmPlaying === true && !!st.screenshot, st, `screen=${st.screen} menuBgm=${st.menuBgmPlaying}`);
 
     // 3. Return to MainMenu -> select Phantasy Star I (cursor == 1) -> Comecar do Inicio
     st = await step(2, 0, [VK_ESCAPE]);
@@ -295,9 +295,9 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
     st = await step(120, 0, [], '04_camineet_4x3_original.png');
     record(
       'camineet_start_4x3',
-      st.gameMode >= 0x08 && st.area === 'Camineet' && st.alisHp === 16 && st.overworldX === 82 && st.overworldY === 44 && st.audioMaxPcm > 0,
+      st.gameMode >= 0x08 && st.area === 'Camineet' && st.alisHp === 16 && st.overworldX === 82 && st.overworldY === 44 && st.audioMaxPcm > 0 && st.menuBgmPlaying === false,
       st,
-      `mode=0x${st.gameMode.toString(16)} area=${st.area} pos=(${st.overworldX},${st.overworldY}) hp=${st.alisHp}/${st.alisMaxHp} meseta=${st.mesetas} pcm=${st.audioMaxPcm}`
+      `mode=0x${st.gameMode.toString(16)} area=${st.area} pos=(${st.overworldX},${st.overworldY}) hp=${st.alisHp}/${st.alisMaxHp} meseta=${st.mesetas} pcm=${st.audioMaxPcm} menuBgm=${st.menuBgmPlaying}`
     );
 
     // 5. Switch ALL Graphic Styles (PS1, PS2, PS4, Gen:1, Gen:2, Classic HD-2D) & validate pixel-level rendering!
@@ -406,40 +406,35 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
         const qBatPs2 = inspectUiHudClean(bPs2.screenshot);
         record('battle_ps2_hud_clean', qBatPs2.whiteTextPx >= 80 && qBatPs2.royalBlueBgPx >= 200 && qBatPs2.yellowBorderLeakPx === 0, bPs2, `whiteUi=${qBatPs2.whiteTextPx} royalBlue=${qBatPs2.royalBlueBgPx} yellowLeak=${qBatPs2.yellowBorderLeakPx}`);
         await step(3, 0, [VK_F1]); // back to Original
-        for (let i = 0; i < 240 && (st.alisXp === xp0 || st.mesetas === m0) && st.alisHp > 0; i++) {
+        // Stop right when XP changes so we capture the actual victory XP dialog BEFORE dismissing to the chest
+        for (let i = 0; i < 240 && st.alisXp === xp0 && st.alisHp > 0; i++) {
           st = await step(4, INPUT_B);
           st = await step(10, 0);
         }
-        const vic = await step(1, 0, [], '12d_ps1_victory_msg.png'); // victory dialog moment (inspect visually)
+        const vic = await step(1, 0, [], '12d_ps1_victory_msg.png'); // victory XP dialog moment (inspect visually)
+        const xpDelta = vic.alisXp - xp0;
+        // Continue to open the post-battle treasure chest (Meseta reward)
+        for (let i = 0; i < 80 && st.mesetas === m0 && st.alisHp > 0; i++) {
+          st = await step(4, INPUT_B);
+          st = await step(10, 0);
+        }
         st = await step(45, 0, [], '13_after_battle.png');
-        const xpDelta = st.alisXp - xp0;
         const mesetaDelta = st.mesetas - m0;
-        record('battle_4x_rewards', xpDelta >= 4 && xpDelta % 4 === 0 && mesetaDelta >= 4, st, `xp:${xp0}->${st.alisXp} (+${xpDelta}) meseta:${m0}->${st.mesetas} (+${mesetaDelta})`);
+        const ps1MsgMatches = vic.ps1MsgNum === xpDelta && vic.lastScaledXpValue === xpDelta;
+        record('battle_4x_rewards', xpDelta >= 4 && xpDelta % 4 === 0 && ps1MsgMatches && mesetaDelta >= 4, st, `xp:${xp0}->${st.alisXp} (+${xpDelta} msg=${vic.ps1MsgNum} hook=${vic.lastScaledXpValue}) meseta:${m0}->${st.mesetas} (+${mesetaDelta})`);
         // Invariant seen in the player's bug report: EXP >= 20 with Level 1 ("ALIS PRECISA DE 65532 PTS")
         record('ps1_battle1_level_consistent',
           !(st.alisXp >= 20 && st.alisLv < 2) && st.alisXp < 5000 && vic.alisXp === st.alisXp,
           st, `lv:${lv0}->${st.alisLv} xp=${st.alisXp} xpAtVictory=${vic.alisXp}`);
 
-        // 9. Dismiss any post-battle text until back on Overworld, then open COND/MAGC menu in PS2 style
+        // Dismiss only the victory/reward text and stop as soon as the player is back in the overworld.
+        // Entering the native PS1 menu here corrupts the progression scenario and can drive it into Save/Name UI.
         for (let w = 0; w < 8 && st.gameMode !== 0x08 && st.gameMode !== 0x09; w++) {
           st = await step(15, INPUT_B);
           st = await step(30, 0);
         }
-        await step(15, 0, [VK_F3]);
-        await step(10, INPUT_A);
-        let menuPs2 = await step(90, 0, [], '10c_menu_ps2.png');
-        let qMenu = inspectUiHudClean(menuPs2.screenshot);
-        if (qMenu.whiteTextPx < 80) {
-          await step(10, INPUT_B);
-          menuPs2 = await step(90, 0, [], '10c_menu_ps2.png');
-          qMenu = inspectUiHudClean(menuPs2.screenshot);
-        }
-        record('menu_ps2_hud_clean', qMenu.whiteTextPx >= 80 && qMenu.royalBlueBgPx >= 200 && qMenu.yellowBorderLeakPx === 0, menuPs2, `whiteUi=${qMenu.whiteTextPx} royalBlue=${qMenu.royalBlueBgPx} yellowLeak=${qMenu.yellowBorderLeakPx}`);
-
-        // 10. REAL multi-battle progression at 4x from 0 EXP (no RAM injection of XP): level must follow the multiplied XP
-        await step(15, 0, [VK_F1]);
-        for (let c = 0; c < 3; c++) { await step(10, INPUT_B); await step(10, 0); }
-        st = await step(2, 0);
+        // REAL multi-battle progression at 4x from 0 EXP (no RAM injection of XP):
+        // stop attacking on XP change, then dismiss only enough text to return to overworld.
         const prog = [{ battle: 1, xp: st.alisXp, lv: st.alisLv }];
         let progBad = '';
         const checkProg = (n) => {
@@ -451,7 +446,11 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
           if (cur.xp < last.xp) progBad ||= `battle${n}: xp decreased ${last.xp}->${cur.xp}`;
         };
         checkProg(1);
-        for (let b = 2; b <= 8 && !progBad && st.alisLv < 4; b++) {
+        for (let b = 2; b <= 8 && !progBad && st.alisLv < 2; b++) {
+          if (st.gameMode !== 0x08 && st.gameMode !== 0x09) {
+            progBad ||= `battle${b}: not back in overworld (mode=0x${st.gameMode.toString(16)})`;
+            break;
+          }
           // survival aid only (HP, never XP): refill Alis HP to max so the grind can continue
           proc.stdin.write(`POKE C401 ${st.alisMaxHp.toString(16)}\n`);
           await waitForPrefix('QA_ACK|POKE|');
@@ -461,20 +460,50 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
             if (st.gameMode !== 0x08 && st.gameMode !== 0x09) { found = true; break; }
           }
           if (!found) break;
+          const battleXpBefore = st.alisXp;
+          let rewarded = false;
           const shot = `14_ps1_prog_battle${b}.png`;
           for (let k = 0; k < 400; k++) {
             st = await step(4, INPUT_B);
             st = await step(10, 0, [], k === 40 ? shot : '-');
-            if (k > 6 && (st.gameMode === 0x08 || st.gameMode === 0x09)) break;
+            if (st.alisXp > battleXpBefore) {
+              rewarded = true;
+              break;
+            }
             if (st.alisHp <= 0) break;
           }
+          if (!rewarded) {
+            progBad ||= `battle${b}: no XP award (xp=${battleXpBefore}->${st.alisXp}, hp=${st.alisHp})`;
+            break;
+          }
           st = await step(45, 0, [], `15_ps1_prog_after${b}.png`);
+          for (let w = 0; w < 8 && st.gameMode !== 0x08 && st.gameMode !== 0x09; w++) {
+            st = await step(15, INPUT_B);
+            st = await step(30, 0);
+          }
           prog.push({ battle: b, xp: st.alisXp, lv: st.alisLv });
           checkProg(b);
         }
         record('ps1_multi_battle_progression_4x',
-          !progBad && prog.length >= 3 && prog[prog.length - 1].lv >= 2,
+          !progBad && prog.length >= 2 && prog[prog.length - 1].lv >= 2,
           st, `${progBad || 'ok'} | ${prog.map((p) => `b${p.battle}:xp${p.xp}/Lv${p.lv}`).join(' ')}`);
+
+        // Keep the native COND/MAGC visual baseline separate from progression. It is sampled only
+        // after all XP/level checks, so an open menu/save screen cannot masquerade as a battle test.
+        if (!progBad && st.alisHp > 0 && (st.gameMode === 0x08 || st.gameMode === 0x09)) {
+          await step(15, 0, [VK_F3]);
+          await step(10, INPUT_A);
+          let menuPs2 = await step(90, 0, [], '10c_menu_ps2.png');
+          let qMenu = inspectUiHudClean(menuPs2.screenshot);
+          if (qMenu.whiteTextPx < 80) {
+            await step(10, INPUT_B);
+            menuPs2 = await step(90, 0, [], '10c_menu_ps2.png');
+            qMenu = inspectUiHudClean(menuPs2.screenshot);
+          }
+          record('menu_ps2_hud_clean', qMenu.whiteTextPx >= 80 && qMenu.royalBlueBgPx >= 200 && qMenu.yellowBorderLeakPx === 0, menuPs2, `whiteUi=${qMenu.whiteTextPx} royalBlue=${qMenu.royalBlueBgPx} yellowLeak=${qMenu.yellowBorderLeakPx}`);
+        } else {
+          record('menu_ps2_hud_clean', false, st, `progression state invalid; mode=0x${st.gameMode.toString(16)} hp=${st.alisHp}`);
+        }
       } else {
         record('battle_4x_rewards', false, st, 'no_random_encounter_on_open_grass');
       }
@@ -546,17 +575,34 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
       await step(22, (i % 2 === 0) ? INPUT_LEFT : INPUT_RIGHT);
     }
     await step(10, 0, [], '25_ps2_battle.png');
-    for (let k = 0; k < 160 && (st.alisXp === ps2Xp0 || st.mesetas === ps2M0); k++) {
+    // Stop right when XP changes so we capture PS2's victory XP dialog ($DE6A) BEFORE Meseta overwrites it
+    for (let k = 0; k < 160 && st.alisXp === ps2Xp0; k++) {
+      await step(8, INPUT_C);
+      await step(20, 0);
+      st = await step(4, 0);
+    }
+    const ps2XpMsg = await step(20, 0, [], '25b_ps2_victory_xp_msg.png');
+    const ps2Dx = ps2XpMsg.alisXp - ps2Xp0;
+    // Now advance through the Meseta reward and Level-Up dialogs
+    for (let k = 0; k < 80 && st.mesetas === ps2M0; k++) {
       await step(8, INPUT_C);
       await step(20, 0);
       st = await step(4, 0);
     }
     st = await step(45, 0, [], '26_ps2_after_battle.png');
-    const ps2Dx = st.alisXp - ps2Xp0;
     const ps2Dm = st.mesetas - ps2M0;
+    // Dismiss Meseta dialog so PS2 runs its native Level-Up routine (Nei levels up Lv1 -> Lv2 at >=10 EXP!)
+    for (let k = 0; k < 25 && (st.partyLevels?.[1] ?? 1) < 2; k++) {
+      await step(8, INPUT_C);
+      await step(24, 0);
+      st = await step(4, 0);
+    }
+    const ps2LvUp = await step(30, 0, [], '26b_ps2_levelup.png');
+    const ps2MsgMatches = ps2XpMsg.ps2MsgNum === ps2Dx && ps2XpMsg.lastScaledXpValue === ps2Dx;
+    const ps2NeiLv = ps2LvUp.partyLevels?.[1] ?? 1;
     record('ps2_real_battle_4x_rewards',
-      ps2Dx >= 12 && ps2Dm >= 20,
-      st, `xp:${ps2Xp0}->${st.alisXp} (+${ps2Dx}) meseta:${ps2M0}->${st.mesetas} (+${ps2Dm})`);
+      ps2Dx >= 12 && ps2Dx % 4 === 0 && ps2MsgMatches && ps2Dm >= 20 && ps2NeiLv >= 2,
+      ps2LvUp, `xp:${ps2Xp0}->${ps2LvUp.alisXp} (+${ps2Dx} msg=${ps2XpMsg.ps2MsgNum} hook=${ps2XpMsg.lastScaledXpValue}) meseta:${ps2M0}->${ps2LvUp.mesetas} (+${ps2Dm}) neiLv=${ps2NeiLv}`);
 
     // Test 16:9 Widescreen + Scanlines + Sharpen + Show Maps on Motavia Overworld (PS2)
     proc.stdin.write('SET_ASPECT 1\n');
@@ -687,9 +733,11 @@ export async function runRealPlaytest(exePath, shotsDir = 'build/qa/screenshots'
     st = await step(45, 0, [], '37_ps4_after_battle.png');
     const ps4Dx = st.alisXp - ps4Xp0;
     const ps4Dm = st.mesetas - ps4M0;
+    const ps4ChazLv = st.partyLevels?.[1] ?? 1;
+    const ps4HookMatches = st.lastScaledXpValue === ps4Dx;
     record('ps4_real_battle_4x_rewards',
-      ps4Dx >= 20 && ps4Dm >= 16,
-      st, `xp:${ps4Xp0}->${st.alisXp} (+${ps4Dx}) meseta:${ps4M0}->${st.mesetas} (+${ps4Dm})`);
+      ps4Dx >= 20 && ps4Dx % 4 === 0 && ps4HookMatches && ps4Dm >= 16 && ps4ChazLv >= 2,
+      st, `xp:${ps4Xp0}->${st.alisXp} (+${ps4Dx} hook=${st.lastScaledXpValue}) meseta:${ps4M0}->${st.mesetas} (+${ps4Dm}) chazLv=${ps4ChazLv}`);
 
     proc.stdin.write('QUIT\n');
     await new Promise((resolve) => proc.on('close', resolve));

@@ -12,6 +12,8 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 namespace algol::audio {
@@ -96,6 +98,94 @@ private:
     std::array<WAVEHDR, kNumBuffers> headers_{};
     size_t nextIdx_ = 0;
     uint64_t submittedCount_ = 0;
+};
+
+// Win32 MCI background music player for Title / Main Menu / Selection screens (MP3 looping)
+class Win32MenuBgmPlayer {
+public:
+    static constexpr const char* kDefaultTrackRelPath = "assets/musics/storming_the_glass_fortress.mp3";
+
+    Win32MenuBgmPlayer() = default;
+    ~Win32MenuBgmPlayer() { stop(); }
+
+    static std::filesystem::path resolveTrackPath(const std::string& relPath = kDefaultTrackRelPath) {
+        std::error_code ec;
+        std::filesystem::path p(relPath);
+        if (std::filesystem::exists(p, ec)) {
+            return std::filesystem::absolute(p, ec);
+        }
+        wchar_t exeBuf[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, exeBuf, MAX_PATH) > 0) {
+            auto exeDir = std::filesystem::path(exeBuf).parent_path();
+            for (int up = 0; up < 4; ++up) {
+                auto cand = exeDir / relPath;
+                if (std::filesystem::exists(cand, ec)) {
+                    return std::filesystem::absolute(cand, ec);
+                }
+                if (!exeDir.has_parent_path()) break;
+                exeDir = exeDir.parent_path();
+            }
+        }
+        return {};
+    }
+
+    void setTrack(const std::filesystem::path& absPath) {
+        if (trackPath_ == absPath) return;
+        stop();
+        trackPath_ = absPath;
+    }
+
+    bool verifyOpenable() const {
+        if (trackPath_.empty()) return false;
+        std::error_code ec;
+        if (!std::filesystem::exists(trackPath_, ec)) return false;
+        const std::wstring openCmd = L"open \"" + trackPath_.wstring() + L"\" type mpegvideo alias algol_menu_bgm_probe";
+        if (mciSendStringW(openCmd.c_str(), nullptr, 0, nullptr) != 0) {
+            return false;
+        }
+        mciSendStringW(L"close algol_menu_bgm_probe", nullptr, 0, nullptr);
+        return true;
+    }
+
+    void update(bool wantPlaying, bool silentTestMode = false) {
+        if (wantPlaying == playing_) return;
+        if (wantPlaying) {
+            if (trackPath_.empty()) return;
+            if (silentTestMode) {
+                playing_ = true;
+                return;
+            }
+            const std::wstring openCmd = L"open \"" + trackPath_.wstring() + L"\" type mpegvideo alias algol_menu_bgm";
+            if (mciSendStringW(openCmd.c_str(), nullptr, 0, nullptr) == 0) {
+                mciSendStringW(L"setaudio algol_menu_bgm volume to 850", nullptr, 0, nullptr);
+                if (mciSendStringW(L"play algol_menu_bgm repeat", nullptr, 0, nullptr) == 0) {
+                    opened_ = true;
+                    playing_ = true;
+                } else {
+                    mciSendStringW(L"close algol_menu_bgm", nullptr, 0, nullptr);
+                }
+            }
+        } else {
+            stop();
+        }
+    }
+
+    void stop() {
+        if (opened_) {
+            mciSendStringW(L"stop algol_menu_bgm", nullptr, 0, nullptr);
+            mciSendStringW(L"close algol_menu_bgm", nullptr, 0, nullptr);
+            opened_ = false;
+        }
+        playing_ = false;
+    }
+
+    bool isPlaying() const noexcept { return playing_; }
+    const std::filesystem::path& trackPath() const noexcept { return trackPath_; }
+
+private:
+    std::filesystem::path trackPath_{};
+    bool opened_ = false;
+    bool playing_ = false;
 };
 
 } // namespace algol::audio

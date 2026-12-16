@@ -47,6 +47,29 @@ test('Battle reward hooks apply native per-game caps (PS1 16-bit 65535 vs PS2/PS
   assert.equal(applyRewardMultiplier(17, 0.5, mdCap), 9);
 });
 
+test('XP hooks run before reward consumption and QA does not mix level progression with save menus', () => {
+  const mdMachine = fs.readFileSync('src/recomp_runtime/md_machine.hpp', 'utf8');
+  const ps2Scaler = fs.readFileSync('src/hooks/ps2_ram_map.hpp', 'utf8');
+  const ps4Scaler = fs.readFileSync('src/hooks/ps4_ram_map.hpp', 'utf8');
+  const playtest = fs.readFileSync('tools/qa/playtest_driver.mjs', 'utf8');
+
+  assert.match(mdMachine, /pc == 0x0000F2CCu/);
+  assert.match(mdMachine, /pc == 0x00003042u/);
+  assert.match(mdMachine, /scaleBattleXpBeforeInstruction\(\);[\s\S]*const uint16_t op = fetch16\(\);/);
+  assert.match(ps2Scaler, /!xpAlreadyScaled && canScale/);
+  assert.match(ps4Scaler, /!xpAlreadyScaled && canScale/);
+
+  const progressionStart = playtest.indexOf('REAL multi-battle progression at 4x');
+  const menuStart = playtest.indexOf('// Keep the native COND/MAGC visual baseline separate from progression.');
+  assert.ok(progressionStart >= 0 && menuStart > progressionStart);
+  assert.match(playtest, /st\.alisLv < 2/);
+  assert.match(playtest, /st\.alisXp > battleXpBefore/);
+  assert.match(playtest, /ps1MsgNum === xpDelta/);
+  assert.match(playtest, /ps2MsgNum === ps2Dx/);
+  assert.match(playtest, /ps2NeiLv >= 2/);
+  assert.match(playtest, /ps4ChazLv >= 2/);
+});
+
 test('Sega Ages 4:3 sidebar and 16:9 translucent floating automap obey Show Maps toggle across resolutions', () => {
   for (const [w, h] of [[1280, 720], [1920, 1080], [2560, 1440]]) {
     const l43On = computeScreenLayout({ windowWidth: w, windowHeight: h, aspectRatio: '4:3', showMaps: true });

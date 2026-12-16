@@ -26,7 +26,7 @@ Just like modern PC Recomp projects (e.g., *N64Recomp*, *Zelda 64: Recompiled*, 
 | **Aspect Ratio & HUD** | **4:3** (menu label `"4:3"`, game viewport anchored LEFT, right panel with portraits, Level, HP, MP, EXP, Meseta, and Automap) or **16:9** (true unstretched `342×192` / `684×384` widescreen extending Offscreen Overworld/Town metatiles, never horizontally stretched). | `docs/display-and-hud.md` |
 | **Automap Overlay** | **Show Maps: Yes / No**. In `4:3`, rendered in the right sidebar cutout. In `16:9` (Full Screen), rendered as a **floating translucent overlay** in a screen corner. | `docs/display-and-hud.md` |
 | **Localization** | **Language: Português (pt-BR), English (en-US), 日本語 (ja-JP)** — applied as a non-destructive translation overlay over whichever regional ROM the user provides. | `docs/gameplay-modifiers-and-i18n.md` |
-| **Automated Testing** | **Mandatory at every stage**: ROM ingestion, deinterleaving, static recompilation IR/codegen, runtime systems, HUD/layout math, multipliers, transitions, i18n, and Windows build/headless execution. | `docs/testing-strategy.md` |
+| **Automated Testing** | **Mandatory at every stage**: ROM ingestion, deinterleaving, static recompilation IR/codegen, runtime systems, HUD/layout math, multipliers, transitions, i18n, and Windows build/headless execution. XP tests must prove scaled reward text, XP totals, and level-up from real battle flow without entering save/name menus. | `docs/testing-strategy.md` |
 
 ---
 

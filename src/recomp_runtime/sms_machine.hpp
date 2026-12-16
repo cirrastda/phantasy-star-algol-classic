@@ -41,6 +41,8 @@ public:
     uint8_t vCounter = 0;
     uint8_t vdpReadBuffer = 0;
     uint8_t portDD = 0xFFu;
+    uint8_t portF2 = 0x00u; // SMS FM Audio Control latch (required for JP ROM 0x03AE..0x03BF FM detection)
+    std::vector<uint8_t> pendingSoundCmds{}; // Mirrors writes to PS1 0xC004 for optional JP YM2413 FM co-processor
 
     bool defaultFmEnabled_ = false;
     double mesetaMultiplier = 1.0;
@@ -50,10 +52,12 @@ public:
     // reads it for the victory message (PC 0x170D) and for AddXp + level-up (PC 0x1770).
     bool xpRewardScaled_ = false;
     uint16_t xpRewardScaledValue_ = 0;
+    uint32_t lastScaledXpBase = 0;
+    uint32_t lastScaledXpValue = 0;
 
     // True when the ROM contains the known PS1 XP reward routines (hook can fully replace the RAM poller for XP).
     bool xpHookAvailable() const noexcept {
-        return rom.size() > 0x1776u &&
+        return rom.size() > 0x60D5u &&
                rom[0x170D] == 0x2Au && rom[0x170E] == 0xD0u && rom[0x170F] == 0xC2u &&
                rom[0x1710] == 0x22u && rom[0x1711] == 0xC5u && rom[0x1712] == 0xC2u &&
                rom[0x1770] == 0x2Au && rom[0x1771] == 0xD0u && rom[0x1772] == 0xC2u && rom[0x1773] == 0x19u &&
@@ -69,6 +73,8 @@ public:
         ram[0x02D1u] = static_cast<uint8_t>((scaled >> 8) & 0xFFu);
         xpRewardScaled_ = true;
         xpRewardScaledValue_ = static_cast<uint16_t>(scaled);
+        lastScaledXpBase = cur;
+        lastScaledXpValue = scaled;
     }
     bool widescreen16x9 = false;
     algol::graphics::MetatileWidescreenCache widescreenCache{};
@@ -108,8 +114,17 @@ public:
         frames = 0;
         bankSlot = { 0, 1, 2 };
         sramControl = 0;
+        portF2 = 0x00u;
+        pendingSoundCmds.clear();
         ram.fill(0);
         vdp = algol::graphics::SmsVdp{};
+        audio.ym2413.regs.fill(0);
+        audio.ym2413.writeCount = 0;
+        preScaledMesetasThisFrame = false;
+        xpRewardScaled_ = false;
+        xpRewardScaledValue_ = 0;
+        lastScaledXpBase = 0;
+        lastScaledXpValue = 0;
     }
 
     uint16_t bc() const noexcept { return static_cast<uint16_t>((b << 8) | c); }
@@ -153,6 +168,9 @@ public:
         }
         if (addr >= 0xC000u) {
             ram[addr & 0x1FFFu] = val;
+            if (addr == 0xC004u && val >= 0x81u) {
+                pendingSoundCmds.push_back(val);
+            }
             if (addr == 0xFFFCu) sramControl = val;
             else if (addr == 0xFFFDu) bankSlot[0] = val;
             else if (addr == 0xFFFEu) bankSlot[1] = val;
@@ -200,7 +218,7 @@ public:
             }
             return vdp.readStatus();
         }
-        if (port == 0xF2u && audio.ym2413.enabled) return 0x01u;
+        if (port == 0xF2u) return audio.ym2413.enabled ? static_cast<uint8_t>(portF2 & 0x07u) : 0xFFu;
         return (port & 1u) == 0u ? input.toSmsPortDC() : portDD;
     }
 
@@ -222,6 +240,30 @@ public:
             audio.ym2413.writeAddress(val);
         } else if (port == 0xF1u && audio.ym2413.enabled) {
             audio.ym2413.writeData(val);
+        } else if (port == 0xF2u && audio.ym2413.enabled) {
+            portF2 = static_cast<uint8_t>(val & 0x07u);
+        }
+    }
+
+    // True when this ROM contains the Japanese PS1 YM2413 FM sound driver in Bank 0x0C
+    bool hasJpFmSoundDriver() const noexcept {
+        return rom.size() > 0x30470u &&
+               rom[0x03B1] == 0xD3u && rom[0x03B2] == 0xF2u &&
+               rom[0x30052] == 0x3Au && rom[0x30053] == 0x00u && rom[0x30054] == 0xC0u &&
+               rom[0x30466] == 0x3Au && rom[0x30467] == 0x04u && rom[0x30468] == 0xC0u;
+    }
+
+    // Executes a standalone Z80 sound driver subroutine (e.g. JP Bank 0x0C 0x8000 init / 0x8052 update) until RET
+    void runSoundDriverCall(uint16_t entryAddr, uint32_t maxCycles = 35000u) noexcept {
+        constexpr uint16_t kSentinelPc = 0xDFFCu;
+        sp = 0xDFFAu;
+        ram[0x1FFAu] = static_cast<uint8_t>(kSentinelPc & 0xFFu);
+        ram[0x1FFBu] = static_cast<uint8_t>(kSentinelPc >> 8);
+        pc = entryAddr;
+        halted = false;
+        uint32_t spent = 0;
+        while (spent < maxCycles && pc != kSentinelPc && !halted) {
+            spent += step();
         }
     }
 
@@ -613,12 +655,11 @@ public:
                         preScaledMesetasThisFrame = true;
                     }
                 }
-                if (xpMultiplier != 1.0 && (pc == 0x170Du || pc == 0x1770u || pc == 0x60D3u) && xpHookAvailable()) {
-                    if (pc == 0x60D3u) {
-                        xpRewardScaled_ = false; // new enemy reward is about to be loaded
-                    } else {
-                        scaleBattleXpReward();
-                    }
+                if (pc == 0x60D3u && bankSlot[1] == 1u && xpHookAvailable()) {
+                    xpRewardScaled_ = false; // new enemy reward is about to be loaded
+                    xpRewardScaledValue_ = 0;
+                } else if (xpMultiplier != 1.0 && (pc == 0x170Du || pc == 0x1770u) && xpHookAvailable()) {
+                    scaleBattleXpReward();
                 }
                 lineCycles += step();
             }
@@ -699,6 +740,11 @@ public:
         if (!rVal(audio.psg.toneRegs) || !rVal(audio.psg.attenuation)) return false;
         if (!rVal(audio.psg.latchedChannel) || !rVal(audio.psg.latchedVolume)) return false;
         if (!rVal(audio.ym2413.addressLatch) || !rVal(audio.ym2413.regs)) return false;
+        preScaledMesetasThisFrame = false;
+        xpRewardScaled_ = false;
+        xpRewardScaledValue_ = 0;
+        lastScaledXpBase = 0;
+        lastScaledXpValue = 0;
         return pos == data.size();
     }
 };

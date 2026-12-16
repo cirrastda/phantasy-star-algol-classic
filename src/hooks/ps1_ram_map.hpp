@@ -39,8 +39,8 @@ namespace addr {
 
 inline uint8_t planetForMapId(uint8_t mapId) noexcept {
     const uint8_t id = mapId & 0x7Fu;
-    if (id == 1u || (id >= 0x0Eu && id <= 0x12u)) return 1u; // Motavia
-    if (id == 2u || (id >= 0x13u && id <= 0x18u)) return 2u; // Dezoris
+    if (id == 1u || id == 0x07u || (id >= 0x0Eu && id <= 0x12u)) return 1u; // Motavia
+    if (id == 2u || id == 0x08u || (id >= 0x13u && id <= 0x18u)) return 2u; // Dezoris
     return 0u; // Palma
 }
 
@@ -50,6 +50,21 @@ inline bool isDungeonActive(const std::array<uint8_t, 8192>& ram) noexcept {
     return mode == 0x0Au || mode == 0x0Bu || ((mode == 0x0Eu || mode == 0x04u) && saved == 0x0Bu);
 }
 
+inline uint8_t planetForRam(const std::array<uint8_t, 8192>& ram) noexcept {
+    const uint8_t locId = ram[addr::kLocationId & 0x1FFFu] & 0x7Fu;
+    if (isDungeonActive(ram)) {
+        // Verified from ROM 0xE935 dungeon entrance table: Palma < 0x1E, Motavia 0x1E..0x2E, Dezoris >= 0x2F
+        if (locId >= 0x2Fu) return 2u;
+        if (locId >= 0x1Eu) return 1u;
+        return 0u;
+    }
+    // Verified from ROM 0x0DC1 (locId -> tileset) and 0xE935 (Overworld/Town portals):
+    if (locId == 0x01u || (locId >= 0x0Eu && locId <= 0x12u)) return 1u; // Motavia
+    if (locId == 0x02u || (locId >= 0x13u && locId <= 0x14u)) return 2u; // Dezoris
+    if (locId == 0x00u || (locId >= 0x04u && locId <= 0x0Du)) return 0u; // Palma
+    return planetForMapId(ram[addr::kCurrentPlanet & 0x1FFFu]);
+}
+
 inline bool isTownActive(const std::array<uint8_t, 8192>& ram) noexcept {
     if (isDungeonActive(ram)) return false;
     const uint8_t mode = ram[addr::kGameMode & 0x1FFFu];
@@ -57,30 +72,33 @@ inline bool isTownActive(const std::array<uint8_t, 8192>& ram) noexcept {
     return (mode == 0x08u || mode == 0x09u || mode == 0x0Cu || mode == 0x0Du || mode == 0x0Eu) && mapId >= 0x04u;
 }
 
-inline void townOverworldPos(uint8_t mapId, uint8_t& outX, uint8_t& outY) noexcept {
-    switch (mapId) {
-        case 0x04: outX =  82; outY = 44; break; // Camineet
+inline void townOverworldPos(uint8_t locId, uint8_t& outX, uint8_t& outY) noexcept {
+    switch (locId) {
+        case 0x04:
+        case 0x05: outX =  82; outY = 44; break; // Camineet
         case 0x06: outX =  70; outY = 55; break; // Parolit
-        case 0x07: outX =  54; outY = 54; break; // Spaceport
+        case 0x07: outX =  54; outY = 54; break; // Spaceport (Palma)
         case 0x08: outX =  85; outY = 76; break; // Eppi
         case 0x09: outX =  67; outY = 28; break; // Gothic
         case 0x0A: outX =  14; outY = 14; break; // Loar
         case 0x0B: outX =  24; outY = 48; break; // Abion
         case 0x0C: outX = 118; outY = 77; break; // Bortevo
         case 0x0D: outX = 103; outY = 43; break; // Scion
-        case 0x0E: outX = 100; outY = 32; break; // Paseo
+        case 0x0E: outX = 100; outY = 32; break; // Paseo (Motavia)
         case 0x0F: outX = 113; outY = 62; break; // Uzo
+        case 0x10: outX = 100; outY = 32; break; // Spaceport (Motavia / Paseo)
         case 0x11: outX =  88; outY = 84; break; // Casba
         case 0x12: outX =  39; outY = 29; break; // Sopia
-        case 0x13: outX =  42; outY = 70; break; // Aukba
-        case 0x14: outX =  72; outY = 42; break; // Skure
+        case 0x13: outX =  42; outY = 70; break; // Aukba (Dezoris)
+        case 0x14: outX =  72; outY = 42; break; // Skure (Dezoris)
         default:   outX =  82; outY = 44; break;
     }
 }
 
-inline std::string townName(uint8_t mapId) {
-    switch (mapId) {
-        case 0x04: return "Camineet";
+inline std::string townName(uint8_t locId) {
+    switch (locId) {
+        case 0x04:
+        case 0x05: return "Camineet";
         case 0x06: return "Parolit";
         case 0x07: return "Spaceport";
         case 0x08: return "Eppi";
@@ -91,6 +109,7 @@ inline std::string townName(uint8_t mapId) {
         case 0x0D: return "Scion";
         case 0x0E: return "Paseo";
         case 0x0F: return "Uzo";
+        case 0x10: return "Spaceport";
         case 0x11: return "Casba";
         case 0x12: return "Sopia";
         case 0x13: return "Aukba";
@@ -116,13 +135,19 @@ inline void decodeScrollToTilePos(uint16_t px, uint16_t py, uint8_t& outX, uint8
 inline std::vector<PlanetLandmark> landmarksForPlanet(uint8_t planetId);
 
 inline std::string townNameForRam(const std::array<uint8_t, 8192>& ram) {
+    // Primary source of truth: kLocationId (0xC309) matches ROM 0x0DC1 / 0xE935 exactly,
+    // even right after flying between planets via Spaceport before kSavedOverworldX/Y updates.
+    const uint8_t locId = ram[addr::kLocationId & 0x1FFFu] & 0x7Fu;
+    if (locId >= 0x04u && locId <= 0x14u) {
+        return townName(locId);
+    }
+
     const auto r16 = [&](uint16_t a) -> uint16_t {
         return static_cast<uint16_t>(ram[a & 0x1FFFu] | (static_cast<uint16_t>(ram[(a + 1u) & 0x1FFFu]) << 8));
     };
     const uint16_t sx = r16(addr::kSavedOverworldX);
     const uint16_t sy = r16(addr::kSavedOverworldY);
-    const uint8_t mapId = ram[addr::kCurrentPlanet & 0x1FFFu];
-    const uint8_t planetId = planetForMapId(mapId);
+    const uint8_t planetId = planetForRam(ram);
 
     if (sx != 0u || sy != 0u) {
         uint8_t tx = 0, ty = 0;
@@ -145,15 +170,7 @@ inline std::string townNameForRam(const std::array<uint8_t, 8192>& ram) {
         }
     }
 
-    const uint8_t locId = ram[addr::kLocationId & 0x1FFFu];
-    if (locId >= 0x04u && locId <= 0x06u) return "Camineet";
-    if (locId >= 0x07u && locId <= 0x0Bu) return "Parolit";
-    if (locId >= 0x0Cu && locId <= 0x0Du) return "Spaceport";
-    if (locId >= 0x0Eu && locId <= 0x12u) return "Eppi";
-    if (locId >= 0x13u && locId <= 0x14u) return "Gothic";
-    if (locId >= 0x15u && locId <= 0x16u) return "Loar";
-    if (locId == 0x17u) return "Abion";
-    return townName(mapId);
+    return townName(ram[addr::kCurrentPlanet & 0x1FFFu]);
 }
 
 inline void readOverworldTilePos(const std::array<uint8_t, 8192>& ram, uint8_t& outX, uint8_t& outY) noexcept {
@@ -161,9 +178,9 @@ inline void readOverworldTilePos(const std::array<uint8_t, 8192>& ram, uint8_t& 
         return static_cast<uint16_t>(ram[a & 0x1FFFu] | (static_cast<uint16_t>(ram[(a + 1u) & 0x1FFFu]) << 8));
     };
     if (isTownActive(ram)) {
-        const uint8_t locId = ram[addr::kLocationId & 0x1FFFu];
-        if (locId >= 0x04u && locId <= 0x06u) {
-            outX = 82; outY = 44; // Camineet (also covers initial cutscene before first Overworld exit)
+        const uint8_t locId = ram[addr::kLocationId & 0x1FFFu] & 0x7Fu;
+        if (locId >= 0x04u && locId <= 0x14u) {
+            townOverworldPos(locId, outX, outY);
             return;
         }
         const uint16_t sx = r16(addr::kSavedOverworldX);

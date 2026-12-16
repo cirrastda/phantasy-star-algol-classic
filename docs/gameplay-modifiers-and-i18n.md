@@ -18,7 +18,12 @@ senão:
 
 - **Proteção contra zero**: Com `0.5x`, uma recompensa base de `1 XP` ou `1 Meseta` arredonda para `1` (nunca zera uma vitória válida).
 - **Proteção contra overflow**: O resultado é limitado ao teto nativo de cada jogo (ex.: `65535` em campos de 16 bits no PS1 ou `9999999` em campos de 32 bits em PS2/PS4).
-- **Ponto de Interceptação**: Aplicado no hook de recompensa pós-batalha do runtime recompilado (`RewardHooks::applyXpMultiplier` / `RewardHooks::applyMesetaMultiplier`), funcionando de forma idêntica nos 3 jogos.
+- **Ponto de Interceptação de XP**: o valor é multiplicado **antes** de ser exibido, somado ao XP do personagem e comparado com o próximo nível:
+  - PS1: recompensa pendente em `0xC2D0` (rearmada em `0x60D3`), antes dos usos em Z80 `0x170D` (mensagem `0xC2C5`) e `0x1770` (soma/level-up).
+  - PS2: registrador `D0` (XP por personagem pós-divisão) em `0x00F2CC`, imediatamente antes da escrita no buffer de diálogo `$DE6A`, da soma aos personagens em `0x00F2E8` e da verificação de subida de nível (evitando overflow de `DIVU.W` e desvio de `+1`).
+  - PS4: registrador `D1` (XP por personagem pós-divisão) em `0x003042`, antes da exibição e da distribuição para os personagens em `0x003062`.
+- **Fallback sem duplicação**: os pollers RAM continuam disponíveis para variantes sem a assinatura conhecida, mas ficam explicitamente desativados no quadro em que o hook da CPU já escalou a recompensa.
+- Mesetas continuam seguindo seus hooks e escopos documentados separadamente.
 
 ---
 

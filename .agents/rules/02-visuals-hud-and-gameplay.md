@@ -38,6 +38,8 @@ description: Rules for Graphic Styles, Filters, Sega Ages 4:3/16:9 HUD & Automap
    - Supported values: `0.5`, `1.0` (default), `2.0`, `4.0`.
    - Formula: if `base <= 0` return `0`; otherwise `max(1, round(base * multiplier))`.
    - Guard against `gameMode < 0x08` (Title Screen / New Game init), and pre-scale PS1 battle Mesetas at `0x2925` (`0xC2DD`) without double-multiplying.
+   - XP MUST be multiplied before the ROM uses the reward for victory text, party XP writes, and level threshold checks: PS1 `0xC2D0` (`0x170D`/`0x1770`, re-armed at `0x60D3`), PS2 post-division per-character `D0` at `0x00F2CC` (before `$DE6A` message write & `0x00F2E8` `ADD.L`), PS4 post-division per-character `D1` at `0x003042`. A post-frame RAM delta may only be a fallback and MUST be suppressed for every ROM where the instruction signature is available.
+   - QA level progression must stop at the first XP increase, return to overworld, and never enter a native save/name menu as evidence of battle completion.
 
 5. **Classic Mode & Editable Transitions**
    - Sequence: `[00_intro_algol]` → **PS1** → `01_ps1_to_ps2` → **PS2** → `02_ps2_to_ps4` → **PS4** → `03_epilogue_algol`.

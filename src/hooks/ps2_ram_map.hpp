@@ -148,7 +148,11 @@ public:
         initialized_ = true;
     }
 
-    void update(std::array<uint8_t, 65536>& ram, const algol::core::UserSettings& settings) noexcept {
+    void update(
+        std::array<uint8_t, 65536>& ram,
+        const algol::core::UserSettings& settings,
+        bool xpAlreadyScaled = false
+    ) noexcept {
         if (!initialized_) {
             reset(ram);
             return;
@@ -194,7 +198,7 @@ public:
         for (int i = 0; i < 8; ++i) {
             const uint16_t base = static_cast<uint16_t>(addr::kCharBase + i * addr::kCharStride);
             const uint32_t curXp = readBe32(ram, static_cast<uint16_t>(base + addr::kOffXp));
-            if (canScale && settings.xpMultiplier != 1.0 && curXp > prevXp_[i]) {
+            if (!xpAlreadyScaled && canScale && settings.xpMultiplier != 1.0 && curXp > prevXp_[i]) {
                 const uint32_t delta = curXp - prevXp_[i];
                 if (delta < 50000u) {
                     const uint32_t scaled = algol::core::applyRewardMultiplier(delta, settings.xpMultiplier, 9999999u);

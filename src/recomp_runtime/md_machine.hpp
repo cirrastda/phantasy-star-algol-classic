@@ -40,6 +40,10 @@ public:
     bool stopped = false;
     uint64_t cycles = 0;
     uint64_t frames = 0;
+    double xpMultiplier = 1.0;
+    bool preScaledXpThisFrame = false;
+    uint32_t lastScaledXpBase = 0;
+    uint32_t lastScaledXpValue = 0;
 
     // Mega Drive I/O & Bus state
     uint8_t ioData1 = 0x40u;
@@ -79,10 +83,56 @@ public:
         a[7] = ssp;
         usp = 0;
         audio.ym2612.enabled = true;
+        preScaledXpThisFrame = false;
+        lastScaledXpBase = 0;
+        lastScaledXpValue = 0;
     }
 
     void applySoundMode(algol::core::SoundMode mode) noexcept {
         audio.soundMode = mode;
+    }
+
+    bool ps2XpHookAvailable() const noexcept {
+        return rom.size() > 0x0F2EBu &&
+               rom[0x00F2BE] == 0x20u && rom[0x00F2BF] == 0x38u &&
+               rom[0x00F2C0] == 0xCBu && rom[0x00F2C1] == 0x30u &&
+               rom[0x00F2CC] == 0x21u && rom[0x00F2CD] == 0xC0u &&
+               rom[0x00F2CE] == 0xDEu && rom[0x00F2CF] == 0x6Au &&
+               rom[0x00F2E8] == 0xD1u && rom[0x00F2E9] == 0xAAu &&
+               rom[0x00F2EA] == 0x00u && rom[0x00F2EB] == 0x0Cu;
+    }
+
+    bool ps4XpHookAvailable() const noexcept {
+        return rom.size() > 0x003067u &&
+               rom[0x00303C] == 0x02u && rom[0x00303D] == 0x81u &&
+               rom[0x003042] == 0x43u && rom[0x003043] == 0xF8u &&
+               rom[0x003044] == 0xF4u && rom[0x003045] == 0x0Au &&
+               rom[0x003062] == 0xD3u && rom[0x003063] == 0xA8u;
+    }
+
+    bool xpHookAvailable() const noexcept {
+        return ps2XpHookAvailable() || ps4XpHookAvailable();
+    }
+
+    void scaleBattleXpBeforeInstruction() noexcept {
+        if (xpMultiplier == 1.0) return;
+        if (pc == 0x0000F2CCu && ps2XpHookAvailable()) {
+            const uint32_t base = d[0];
+            if (base > 0u) {
+                d[0] = algol::core::applyRewardMultiplier(base, xpMultiplier, 9999999u);
+                lastScaledXpBase = base;
+                lastScaledXpValue = d[0];
+                preScaledXpThisFrame = true;
+            }
+        } else if (pc == 0x00003042u && ps4XpHookAvailable()) {
+            const uint32_t base = d[1];
+            if (base > 0u) {
+                d[1] = algol::core::applyRewardMultiplier(base, xpMultiplier, 9999999u);
+                lastScaledXpBase = base;
+                lastScaledXpValue = d[1];
+                preScaledXpThisFrame = true;
+            }
+        }
     }
 
     // ---- Big-Endian 24-bit Mega Drive Memory Bus ----
@@ -238,6 +288,7 @@ public:
     // ---- Run 1 NTSC Frame (262 scanlines @ 7.67 MHz) ----
     void runFrame(algol::graphics::VdpFrameLayers& outFrame) {
         if (rom.empty()) return;
+        preScaledXpThisFrame = false;
         constexpr int kCyclesPerLine = 488;
         int hIntCounter = static_cast<int>(vdp.regs[10]);
 
@@ -349,6 +400,9 @@ public:
         if (!pop(&vdp.codeReg, sizeof(vdp.codeReg))) return false;
         if (!pop(&vdp.addrReg, sizeof(vdp.addrReg))) return false;
         if (!pop(&vdp.pendingControl, sizeof(vdp.pendingControl))) return false;
+        preScaledXpThisFrame = false;
+        lastScaledXpBase = 0;
+        lastScaledXpValue = 0;
         return true;
     }
 
@@ -579,6 +633,7 @@ private:
     }
 
     void stepInstruction() noexcept {
+        scaleBattleXpBeforeInstruction();
         const uint16_t op = fetch16();
         const uint8_t grp = static_cast<uint8_t>(op >> 12);
         cycles += 8u;

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -114,8 +115,41 @@ int main(int argc, char** argv) {
     const auto ps2RomPath = findMdRom("ps2");
     const auto ps4RomPath = findMdRom("ps4");
     algol::runtime::SmsMachine machine{};
-    algol::runtime::MdMachine mdPs2{};
-    algol::runtime::MdMachine mdPs4{};
+    algol::runtime::SmsMachine ps1FmCoproc{};
+    bool ps1FmCoprocReady = false;
+    auto resetPs1FmCoproc = [&]() {
+        if (!ps1FmCoprocReady) return;
+        ps1FmCoproc.reset();
+        ps1FmCoproc.audio.ym2413.enabled = true;
+        ps1FmCoproc.audio.soundMode = algol::core::SoundMode::AlwaysFm;
+        ps1FmCoproc.bankSlot = { 0u, 1u, 0x0Cu };
+        ps1FmCoproc.ram[0x0000u] = 0x01u; // JP sound driver FM-enabled flag (0xC000 = 1)
+        ps1FmCoproc.runSoundDriverCall(0x8000u);
+        ps1FmCoproc.ram[0x0000u] = 0x01u;
+        ps1FmCoproc.ram[0x0004u] = 0x80u; // 0x80 = idle/no-op in PS1 sound driver (0x00 silences all)
+    };
+    auto findPs1JpFmRom = [&]() -> std::filesystem::path {
+        const std::vector<std::filesystem::path> dirs = { "build/rom_pipeline/normalized_roms", "roms" };
+        for (const auto& dir : dirs) {
+            std::error_code ec;
+            if (!std::filesystem::exists(dir, ec)) continue;
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file()) continue;
+                auto ext = entry.path().extension().string();
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ext != ".sms") continue;
+                auto bytes = loadBinaryFile(entry.path());
+                algol::runtime::SmsMachine probe{};
+                probe.rom = std::move(bytes);
+                if (probe.hasJpFmSoundDriver()) return entry.path();
+            }
+        }
+        return {};
+    };
+    auto mdPs2Storage = std::make_unique<algol::runtime::MdMachine>();
+    auto mdPs4Storage = std::make_unique<algol::runtime::MdMachine>();
+    auto& mdPs2 = *mdPs2Storage;
+    auto& mdPs4 = *mdPs4Storage;
 
     if (!romPath.empty()) {
         auto romBytes = loadBinaryFile(romPath);
@@ -125,6 +159,13 @@ int main(int argc, char** argv) {
         std::cout << "[Algol Runtime] Loaded PS1 ROM: " << romPath.string() << "\n";
     } else {
         std::cout << "[Algol Runtime] No PS1 ROM found in build/rom_pipeline/normalized_roms/ or roms/.\n";
+    }
+
+    if (const auto jpFmPath = findPs1JpFmRom(); !jpFmPath.empty()) {
+        ps1FmCoproc.loadRom(loadBinaryFile(jpFmPath), true);
+        ps1FmCoprocReady = ps1FmCoproc.hasJpFmSoundDriver();
+        resetPs1FmCoproc();
+        std::cout << "[Algol Runtime] Loaded PS1 JP YM2413 FM Co-Processor: " << jpFmPath.string() << "\n";
     }
 
     if (!ps2RomPath.empty()) {
@@ -313,19 +354,82 @@ int main(int argc, char** argv) {
         }
 
         // 6. Town Name & Landmarks Baseline
+        // 6. Town Name, Planet Detection (Palma / Motavia / Dezoris) & Landmarks Baseline
+        mTest.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu] = 0x09u;
+        mTest.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu] = 0x04u;
         mTest.ram[algol::hooks::ps1::addr::kLocationId & 0x1FFFu] = 0x04u;
         mTest.ram[algol::hooks::ps1::addr::kSavedOverworldX & 0x1FFFu] = 0u;
         mTest.ram[(algol::hooks::ps1::addr::kSavedOverworldX + 1u) & 0x1FFFu] = 0u;
         mTest.ram[algol::hooks::ps1::addr::kSavedOverworldY & 0x1FFFu] = 0u;
         mTest.ram[(algol::hooks::ps1::addr::kSavedOverworldY + 1u) & 0x1FFFu] = 0u;
         const std::string tName = algol::hooks::ps1::townNameForRam(mTest.ram);
+        const uint8_t camPlanet = algol::hooks::ps1::planetForRam(mTest.ram);
+        // Simulate landing at Motavia Spaceport (locId=0x10, tileset=0x07) with stale Palma saved coords
+        mTest.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu] = 0x07u;
+        mTest.ram[algol::hooks::ps1::addr::kLocationId & 0x1FFFu] = 0x10u;
+        mTest.ram[algol::hooks::ps1::addr::kSavedOverworldX & 0x1FFFu] = 0x60u;
+        mTest.ram[(algol::hooks::ps1::addr::kSavedOverworldX + 1u) & 0x1FFFu] = 0x01u;
+        const std::string motPortName = algol::hooks::ps1::townNameForRam(mTest.ram);
+        const uint8_t motPortPlanet = algol::hooks::ps1::planetForRam(mTest.ram);
+        uint8_t motX = 0, motY = 0;
+        algol::hooks::ps1::readOverworldTilePos(mTest.ram, motX, motY);
+        // Simulate Paseo (locId=0x0E, tileset=0x07)
+        mTest.ram[algol::hooks::ps1::addr::kLocationId & 0x1FFFu] = 0x0Eu;
+        const std::string paseoName = algol::hooks::ps1::townNameForRam(mTest.ram);
+        const uint8_t paseoPlanet = algol::hooks::ps1::planetForRam(mTest.ram);
         const auto palmaLms = algol::hooks::ps1::landmarksForPlanet(0);
         auto hasLm = [&](const char* nm, uint8_t x, uint8_t y) {
             for (const auto& lm : palmaLms) if (lm.name == nm && lm.x == x && lm.y == y) return true;
             return false;
         };
-        const bool lmsOk = (tName == "Camineet") && hasLm("Odin Cave", 76, 63) && hasLm("Triada", 32, 76);
-        emit("town_and_landmarks", lmsOk, "town=" + tName);
+        const bool lmsOk = (tName == "Camineet") && (camPlanet == 0u) &&
+                           (motPortName == "Spaceport") && (motPortPlanet == 1u) && (motX == 100u && motY == 32u) &&
+                           (paseoName == "Paseo") && (paseoPlanet == 1u) &&
+                           hasLm("Odin Cave", 76, 63) && hasLm("Triada", 32, 76);
+        emit("town_and_landmarks", lmsOk,
+             "town=" + tName + " motPort=" + motPortName + "/" + algol::hooks::ps1::planetName(motPortPlanet) +
+             " paseo=" + paseoName + "/" + algol::hooks::ps1::planetName(paseoPlanet));
+
+        // 6b. Menu BGM Asset Baseline (storming_the_glass_fortress.mp3)
+        {
+            algol::audio::Win32MenuBgmPlayer bgmProbe{};
+            const auto bgmPath = algol::audio::Win32MenuBgmPlayer::resolveTrackPath();
+            bgmProbe.setTrack(bgmPath);
+            const bool bgmOk = !bgmPath.empty() && bgmProbe.verifyOpenable();
+            emit("menu_bgm_asset_ready", bgmOk, bgmPath.empty() ? "missing" : bgmPath.filename().string());
+        }
+
+        // 6c. PS1 YM2413 FM Sound Mode Baseline (port 0xF2 latch + JP YM2413 FM Co-Processor + AlwaysFm audio)
+        {
+            algol::runtime::SmsMachine f2Test{};
+            f2Test.audio.ym2413.enabled = true;
+            f2Test.ioWrite(0xF2u, 0x00u);
+            const bool f2Zero = (f2Test.ioRead(0xF2u) == 0x00u);
+            f2Test.ioWrite(0xF2u, 0x01u);
+            const bool f2One = (f2Test.ioRead(0xF2u) == 0x01u);
+
+            bool coprocOk = true;
+            uint64_t fmWrites = 0;
+            int32_t fmMaxPcm = 0;
+            if (ps1FmCoprocReady) {
+                resetPs1FmCoproc();
+                ps1FmCoproc.ram[0x0004u] = 0x81u; // Song 0x81 (Title/Opening BGM; 0x80 is idle)
+                std::vector<int16_t> fmPcm{};
+                for (int f = 0; f < 30; ++f) {
+                    ps1FmCoproc.runSoundDriverCall(0x8052u);
+                    ps1FmCoproc.ram[0x0004u] = 0x80u; // clear trigger to idle after consumption
+                    ps1FmCoproc.audio.mixFrame(fmPcm);
+                    for (int16_t s : fmPcm) fmMaxPcm = std::max(fmMaxPcm, std::abs(static_cast<int32_t>(s)));
+                }
+                fmWrites = ps1FmCoproc.audio.ym2413.writeCount;
+                coprocOk = (fmWrites > 20u) && (fmMaxPcm > 100);
+                resetPs1FmCoproc();
+            }
+            emit("ps1_fm_sound_mode", f2Zero && f2One && coprocOk,
+                 "f2_latch=" + std::string((f2Zero && f2One) ? "ok" : "fail") +
+                 " jp_coproc=" + std::string(ps1FmCoprocReady ? "yes" : "fallback") +
+                 " ym_writes=" + std::to_string(fmWrites) + " fm_pcm=" + std::to_string(fmMaxPcm));
+        }
 
         // 7. Phantasy Star II (Mega Drive) Recomp Boot, 60-FPS, 16:9 Widescreen & Multipliers
         auto auditMdGame = [&](const char* tag, algol::runtime::MdMachine& md, const std::filesystem::path& rPath) {
@@ -404,6 +508,38 @@ int main(int argc, char** argv) {
                  "ps2=" + std::string(ps2MultOk ? "ok" : "fail") + " ps4=" + std::string(ps4MultOk ? "ok" : "fail"));
         }
 
+        // 8b. PS2/PS4 XP rewards must be scaled in the source register before the game writes XP,
+        // displays it, compares level thresholds, or runs level-up logic.
+        {
+            auto ps2Hook = std::make_unique<algol::runtime::MdMachine>();
+            ps2Hook->rom = mdPs2.rom;
+            ps2Hook->pc = 0x0000F2CCu;
+            ps2Hook->d[0] = 5u;
+            ps2Hook->xpMultiplier = 4.0;
+            ps2Hook->scaleBattleXpBeforeInstruction();
+            const bool ps2HookOk = ps2Hook->ps2XpHookAvailable() &&
+                                   ps2Hook->d[0] == 20u &&
+                                   ps2Hook->lastScaledXpBase == 5u &&
+                                   ps2Hook->lastScaledXpValue == 20u &&
+                                   ps2Hook->preScaledXpThisFrame;
+
+            auto ps4Hook = std::make_unique<algol::runtime::MdMachine>();
+            ps4Hook->rom = mdPs4.rom;
+            ps4Hook->pc = 0x00003042u;
+            ps4Hook->d[1] = 6u;
+            ps4Hook->xpMultiplier = 4.0;
+            ps4Hook->scaleBattleXpBeforeInstruction();
+            const bool ps4HookOk = ps4Hook->ps4XpHookAvailable() &&
+                                   ps4Hook->d[1] == 24u &&
+                                   ps4Hook->lastScaledXpBase == 6u &&
+                                   ps4Hook->lastScaledXpValue == 24u &&
+                                   ps4Hook->preScaledXpThisFrame;
+
+            emit("md_battle_xp_hook_before_use", ps2HookOk && ps4HookOk,
+                 "ps2=" + std::string(ps2HookOk ? "ok" : "fail") +
+                 " ps4=" + std::string(ps4HookOk ? "ok" : "fail"));
+        }
+
         return failures == 0 ? 0 : 1;
     }
 
@@ -421,6 +557,15 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories("build/qa/screenshots");
     }
     algol::save::SaveStateManager saveMgr(qaBridge ? "build/qa/playtest_saves" : "saves");
+    const std::filesystem::path userSettingsPath = qaBridge
+        ? std::filesystem::path("build/qa/playtest_saves/user_settings.json")
+        : std::filesystem::path("saves/user_settings.json");
+    if (!qaBridge) {
+        algol::core::loadUserSettings(settings, userSettingsPath);
+    }
+    algol::core::UserSettings lastPersistedSettings = settings;
+    algol::audio::Win32MenuBgmPlayer menuBgm{};
+    menuBgm.setTrack(algol::audio::Win32MenuBgmPlayer::resolveTrackPath());
     algol::ui::AppScreenState screen = algol::ui::AppScreenState::ProducerLogos;
     std::wstring mainBanner;
     int producerLogoIdx = 0;
@@ -461,6 +606,7 @@ int main(int argc, char** argv) {
         automap = algol::hooks::AutomapTracker(16, 16);
         if (activeGame == algol::core::GameId::PS1) {
             machine.reset();
+            resetPs1FmCoproc();
             rewardScaler.reset(machine.ram);
         } else if (activeGame == algol::core::GameId::PS2) {
             mdPs2.reset();
@@ -480,6 +626,7 @@ int main(int argc, char** argv) {
     auto stopActiveGameSession = [&]() {
         if (activeGame == algol::core::GameId::PS1) {
             machine.reset();
+            resetPs1FmCoproc();
             rewardScaler.reset(machine.ram);
         } else if (activeGame == algol::core::GameId::PS2) {
             mdPs2.reset();
@@ -499,8 +646,7 @@ int main(int argc, char** argv) {
     auto saveStateToSlot = [&](int slotIndex, const std::string& customLabel = "") -> bool {
         if (activeGame == algol::core::GameId::PS1) {
             if (machine.rom.empty()) return false;
-            const uint8_t mapId = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
-            const uint8_t planetId = algol::hooks::ps1::planetForMapId(mapId);
+            const uint8_t planetId = algol::hooks::ps1::planetForRam(machine.ram);
             const bool inDng = algol::hooks::ps1::isDungeonActive(machine.ram);
             const bool inTwn = algol::hooks::ps1::isTownActive(machine.ram);
             const auto partySnap = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
@@ -790,6 +936,16 @@ int main(int argc, char** argv) {
         const bool menuTogglePressed = escKey || openMenuBtn;
         const bool navBack     = escKey || openMenuBtn || win.consumeKeyJustPressed('X') || (joyJustPressed & algol::input::ActionB) != 0u;
 
+        // Play title/selection menu soundtrack (assets/musics/storming_the_glass_fortress.mp3)
+        // on all application screens before entering a game, and stop cleanly once gameplay starts.
+        const bool wantMenuBgm =
+            screen == algol::ui::AppScreenState::SplashScreen ||
+            screen == algol::ui::AppScreenState::MainMenu ||
+            screen == algol::ui::AppScreenState::OptionsMenu ||
+            screen == algol::ui::AppScreenState::GameStartMenu ||
+            (screen == algol::ui::AppScreenState::SaveSlotMenu && menu.slotOpenedFromMainMenu);
+        menuBgm.update(wantMenuBgm, qaBridge);
+
         if (screen == algol::ui::AppScreenState::ProducerLogos) {
             const auto elapsedLogo = clock::now() - producerLogoStart;
             const float logoProgress = static_cast<float>(
@@ -1060,16 +1216,35 @@ int main(int argc, char** argv) {
                         machine.triggerPauseNmi();
                     }
                     if (!machine.rom.empty()) {
+                        machine.pendingSoundCmds.clear();
                         machine.runFrame(layers);
                         rewardScaler.update(machine.ram, settings, machine.preScaledMesetasThisFrame, machine.xpHookAvailable());
-                        machine.audio.mixFrame(audioFrameBuf);
+                        if (ps1FmCoprocReady && machine.audio.ym2413.writeCount == 0) {
+                            // Keep the authentic JP YM2413 FM sound driver synchronized with PS1's 0xC004 song/SFX queue
+                            if (!machine.pendingSoundCmds.empty()) {
+                                for (uint8_t cmd : machine.pendingSoundCmds) {
+                                    ps1FmCoproc.ram[0x0004u] = cmd;
+                                    ps1FmCoproc.runSoundDriverCall(0x8052u);
+                                    ps1FmCoproc.ram[0x0004u] = 0x80u; // idle
+                                }
+                            } else {
+                                ps1FmCoproc.ram[0x0004u] = 0x80u; // idle
+                                ps1FmCoproc.runSoundDriverCall(0x8052u);
+                            }
+                        }
+                        if (settings.soundMode == algol::core::SoundMode::AlwaysFm &&
+                            machine.audio.ym2413.writeCount == 0 && ps1FmCoprocReady &&
+                            ps1FmCoproc.audio.ym2413.writeCount > 0) {
+                            ps1FmCoproc.audio.mixFrame(audioFrameBuf);
+                        } else {
+                            machine.audio.mixFrame(audioFrameBuf);
+                        }
                         audioOut.submitFrame(audioFrameBuf);
                     } else {
                         layers.resize(256, 192);
                     }
 
-                    const uint8_t mapId = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
-                    const uint8_t planetId = algol::hooks::ps1::planetForMapId(mapId);
+                    const uint8_t planetId = algol::hooks::ps1::planetForRam(machine.ram);
                     const auto activePlanet = (planetId == 1u)
                         ? algol::graphics::AlgolPlanet::Motavia
                         : ((planetId == 2u) ? algol::graphics::AlgolPlanet::Dezoris : algol::graphics::AlgolPlanet::Palma);
@@ -1133,15 +1308,16 @@ int main(int argc, char** argv) {
                 } else {
                     // Phantasy Star II / Phantasy Star IV (Mega Drive Static Recomp Runtime)
                     auto& md = activeMd();
+                    md.xpMultiplier = settings.xpMultiplier;
                     md.applySoundMode(settings.soundMode);
                     md.widescreen16x9 = (settings.aspectRatio == algol::core::AspectRatio::Ratio16x9);
                     md.input.setMask(win.pollInputMask() | joyMask);
                     if (!md.rom.empty()) {
                         md.runFrame(layers);
                         if (activeGame == algol::core::GameId::PS2) {
-                            ps2RewardScaler.update(md.ram, settings);
+                            ps2RewardScaler.update(md.ram, settings, md.xpHookAvailable());
                         } else {
-                            ps4RewardScaler.update(md.ram, settings);
+                            ps4RewardScaler.update(md.ram, settings, md.xpHookAvailable());
                         }
                         md.audio.mixFrame(audioFrameBuf);
                         audioOut.submitFrame(audioFrameBuf);
@@ -1217,8 +1393,7 @@ int main(int argc, char** argv) {
                     const std::wstring wp(bridgeShotPath.begin(), bridgeShotPath.end());
                     shotOk = win.saveBackbufferPng(wp);
                 }
-                const uint8_t mapIdNow = machine.ram[algol::hooks::ps1::addr::kCurrentPlanet & 0x1FFFu];
-                const uint8_t pIdNow = algol::hooks::ps1::planetForMapId(mapIdNow);
+                const uint8_t pIdNow = algol::hooks::ps1::planetForRam(machine.ram);
                 const bool inDngNow = (activeGame == algol::core::GameId::PS1) && algol::hooks::ps1::isDungeonActive(machine.ram);
                 const bool inTwnNow = (activeGame == algol::core::GameId::PS1) && algol::hooks::ps1::isTownActive(machine.ram);
                 uint8_t ox = 0, oy = 0;
@@ -1242,6 +1417,22 @@ int main(int argc, char** argv) {
                 const uint8_t dPos = machine.ram[algol::hooks::ps1::addr::kDungeonPosYX & 0x1FFFu];
                 const uint16_t sxNow = static_cast<uint16_t>(machine.ram[algol::hooks::ps1::addr::kOverworldScrollX & 0x1FFFu] | (static_cast<uint16_t>(machine.ram[(algol::hooks::ps1::addr::kOverworldScrollX + 1u) & 0x1FFFu]) << 8));
                 const uint16_t syNow = static_cast<uint16_t>(machine.ram[algol::hooks::ps1::addr::kOverworldScrollY & 0x1FFFu] | (static_cast<uint16_t>(machine.ram[(algol::hooks::ps1::addr::kOverworldScrollY + 1u) & 0x1FFFu]) << 8));
+                const uint16_t ps1MsgNum = static_cast<uint16_t>(machine.ram[0x02C5u] | (static_cast<uint16_t>(machine.ram[0x02C6u]) << 8));
+                const uint32_t ps2MsgNum = (activeGame == algol::core::GameId::PS2)
+                    ? algol::hooks::ps2::readBe32(mdPs2.ram, 0xDE6Au) : 0u;
+                const uint32_t lastScaledBase = (activeGame == algol::core::GameId::PS1)
+                    ? machine.lastScaledXpBase : activeMd().lastScaledXpBase;
+                const uint32_t lastScaledVal = (activeGame == algol::core::GameId::PS1)
+                    ? machine.lastScaledXpValue : activeMd().lastScaledXpValue;
+                std::string partyLvJson = "[";
+                std::string partyXpJson = "[";
+                for (size_t pi = 0; pi < pNow.members.size(); ++pi) {
+                    if (pi > 0) { partyLvJson += ","; partyXpJson += ","; }
+                    partyLvJson += std::to_string(static_cast<int>(pNow.members[pi].level));
+                    partyXpJson += std::to_string(pNow.members[pi].xp);
+                }
+                partyLvJson += "]";
+                partyXpJson += "]";
                 std::cout << "QA_STATE|{\"screen\":\"" << screenName(screen)
                           << "\",\"activeGame\":\"" << gameIdCode(activeGame)
                           << "\",\"mdPc\":" << (activeGame == algol::core::GameId::PS1 ? 0u : activeMd().pc)
@@ -1264,12 +1455,24 @@ int main(int argc, char** argv) {
                           << ",\"alisHp\":" << (pNow.members.empty() ? 0 : static_cast<int>(pNow.members[0].hp))
                           << ",\"alisMaxHp\":" << (pNow.members.empty() ? 0 : static_cast<int>(pNow.members[0].maxHp))
                           << ",\"alisXp\":" << (pNow.members.empty() ? 0 : static_cast<int>(pNow.members[0].xp))
+                          << ",\"partyLevels\":" << partyLvJson
+                          << ",\"partyXp\":" << partyXpJson
+                          << ",\"ps1MsgNum\":" << ps1MsgNum
+                          << ",\"ps2MsgNum\":" << ps2MsgNum
+                          << ",\"lastScaledXpBase\":" << lastScaledBase
+                          << ",\"lastScaledXpValue\":" << lastScaledVal
                           << ",\"style\":" << static_cast<int>(settings.graphicStyle)
                           << ",\"aspect16x9\":" << (settings.aspectRatio == algol::core::AspectRatio::Ratio16x9 ? "true" : "false")
                           << ",\"audioMaxPcm\":" << bridgeMaxPcm
+                          << ",\"menuBgmPlaying\":" << (menuBgm.isPlaying() ? "true" : "false")
                           << ",\"screenshot\":\"" << (shotOk ? bridgeShotPath : "")
                           << "\"}\n" << std::flush;
             }
+        }
+
+        if (!qaBridge && settings != lastPersistedSettings) {
+            algol::core::saveUserSettings(settings, userSettingsPath);
+            lastPersistedSettings = settings;
         }
 
         if (qaBridge) {
@@ -1291,6 +1494,9 @@ int main(int argc, char** argv) {
         nextFrameTime += kFrameTime;
     }
 
+    if (!qaBridge && settings != lastPersistedSettings) {
+        algol::core::saveUserSettings(settings, userSettingsPath);
+    }
     audioOut.shutdown();
     timeEndPeriod(1);
     return 0;

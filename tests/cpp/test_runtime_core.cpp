@@ -1,6 +1,7 @@
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <memory>
 #include "core/settings.hpp"
 #include "core/classic_mode.hpp"
 #include "hud/layout_calculator.hpp"
@@ -579,6 +580,168 @@ int main() {
                 assert(p4::readBe32(ram, p4::addr::kPartyBase + p4::addr::kOffXp) == 2457u + expectedGain(20u, m));
             }
         }
+    }
+
+    // The Mega Drive hooks must transform the source reward register before the ROM uses it
+    // (post-division per-character XP: PS2 0x00F2CC D0, PS4 0x003042 D1).
+    // A post-frame RAM delta is deliberately skipped by the pollers for this path.
+    {
+        std::vector<uint8_t> ps2Rom(0x0F2ECu, 0u);
+        ps2Rom[0x00F2BE] = 0x20u; ps2Rom[0x00F2BF] = 0x38u;
+        ps2Rom[0x00F2C0] = 0xCBu; ps2Rom[0x00F2C1] = 0x30u;
+        ps2Rom[0x00F2CC] = 0x21u; ps2Rom[0x00F2CD] = 0xC0u;
+        ps2Rom[0x00F2CE] = 0xDEu; ps2Rom[0x00F2CF] = 0x6Au;
+        ps2Rom[0x00F2E8] = 0xD1u; ps2Rom[0x00F2E9] = 0xAAu;
+        ps2Rom[0x00F2EA] = 0x00u; ps2Rom[0x00F2EB] = 0x0Cu;
+        auto ps2Hook = std::make_unique<algol::runtime::MdMachine>();
+        ps2Hook->rom = std::move(ps2Rom);
+        ps2Hook->pc = 0x00F2CCu;
+        ps2Hook->d[0] = 5u;
+        ps2Hook->xpMultiplier = 4.0;
+        ps2Hook->scaleBattleXpBeforeInstruction();
+        assert(ps2Hook->ps2XpHookAvailable() && ps2Hook->d[0] == 20u);
+        assert(ps2Hook->lastScaledXpBase == 5u && ps2Hook->lastScaledXpValue == 20u);
+        assert(ps2Hook->preScaledXpThisFrame);
+        // Verify large late-game boss rewards (e.g. 25000 base * 4 = 100000) never suffer 16-bit DIVU overflow
+        ps2Hook->d[0] = 25000u;
+        ps2Hook->scaleBattleXpBeforeInstruction();
+        assert(ps2Hook->d[0] == 100000u);
+
+        std::vector<uint8_t> ps4Rom(0x003068u, 0u);
+        ps4Rom[0x00303C] = 0x02u; ps4Rom[0x00303D] = 0x81u;
+        ps4Rom[0x003042] = 0x43u; ps4Rom[0x003043] = 0xF8u;
+        ps4Rom[0x003044] = 0xF4u; ps4Rom[0x003045] = 0x0Au;
+        ps4Rom[0x003062] = 0xD3u; ps4Rom[0x003063] = 0xA8u;
+        auto ps4Hook = std::make_unique<algol::runtime::MdMachine>();
+        ps4Hook->rom = std::move(ps4Rom);
+        ps4Hook->pc = 0x003042u;
+        ps4Hook->d[1] = 6u;
+        ps4Hook->xpMultiplier = 4.0;
+        ps4Hook->scaleBattleXpBeforeInstruction();
+        assert(ps4Hook->ps4XpHookAvailable() && ps4Hook->d[1] == 24u);
+        assert(ps4Hook->lastScaledXpBase == 6u && ps4Hook->lastScaledXpValue == 24u);
+        assert(ps4Hook->preScaledXpThisFrame);
+    }
+
+    // PS1 Planet & Town/Spaceport detection (Palma vs Motavia vs Dezoris, ROM 0x0DC1 / 0xE935)
+    {
+        namespace p1 = algol::hooks::ps1;
+        std::array<uint8_t, 8192> ram{};
+        ram[p1::addr::kGameMode & 0x1FFFu] = 0x09u;
+        // Stale Palma saved overworld coordinates (e.g. right after flying to Motavia via Spaceport)
+        ram[p1::addr::kSavedOverworldX & 0x1FFFu] = 0x60u;
+        ram[(p1::addr::kSavedOverworldX + 1u) & 0x1FFFu] = 0x01u;
+        ram[p1::addr::kSavedOverworldY & 0x1FFFu] = 0x40u;
+        ram[(p1::addr::kSavedOverworldY + 1u) & 0x1FFFu] = 0x04u;
+
+        // Motavia Spaceport: locId=0x10, tileset=0x07 -> MUST report Motavia + Spaceport (100, 32), NEVER Eppi/Palma
+        ram[p1::addr::kCurrentPlanet & 0x1FFFu] = 0x07u;
+        ram[p1::addr::kLocationId & 0x1FFFu] = 0x10u;
+        assert(p1::planetForRam(ram) == 1u);
+        assert(p1::planetName(p1::planetForRam(ram)) == "Motavia");
+        assert(p1::townNameForRam(ram) == "Spaceport");
+        uint8_t ox = 0, oy = 0;
+        p1::readOverworldTilePos(ram, ox, oy);
+        assert(ox == 100u && oy == 32u);
+
+        // Paseo (Motavia): locId=0x0E, tileset=0x07
+        ram[p1::addr::kLocationId & 0x1FFFu] = 0x0Eu;
+        assert(p1::planetForRam(ram) == 1u);
+        assert(p1::townNameForRam(ram) == "Paseo");
+
+        // Eppi (Palma): locId=0x08, tileset=0x05
+        ram[p1::addr::kCurrentPlanet & 0x1FFFu] = 0x05u;
+        ram[p1::addr::kLocationId & 0x1FFFu] = 0x08u;
+        assert(p1::planetForRam(ram) == 0u);
+        assert(p1::townNameForRam(ram) == "Eppi");
+
+        // Skure (Dezoris): locId=0x14, tileset=0x08
+        ram[p1::addr::kCurrentPlanet & 0x1FFFu] = 0x08u;
+        ram[p1::addr::kLocationId & 0x1FFFu] = 0x14u;
+        assert(p1::planetForRam(ram) == 2u);
+        assert(p1::townNameForRam(ram) == "Skure");
+    }
+
+    // SMS YM2413 FM detection latch (port 0xF2) and AlwaysFm vs AlwaysPsg distinct PCM synthesis
+    {
+        algol::runtime::SmsMachine smsFm{};
+        smsFm.audio.ym2413.enabled = true;
+        for (int b = 7; b >= 1; --b) {
+            const uint8_t bit = static_cast<uint8_t>(b & 1);
+            smsFm.ioWrite(0xF2u, bit);
+            assert((smsFm.ioRead(0xF2u) & 0x07u) == bit);
+        }
+        smsFm.audio.ym2413.enabled = false;
+        assert(smsFm.ioRead(0xF2u) == 0xFFu);
+
+        // Verify AlwaysFm produces distinct non-zero PCM from AlwaysPsg even on a PSG-only ROM (fallback FM voice)
+        algol::audio::AudioEngine engPsg{}, engFm{};
+        engPsg.soundMode = algol::core::SoundMode::AlwaysPsg;
+        engFm.soundMode = algol::core::SoundMode::AlwaysFm;
+        engPsg.psg.write(0x8Au); engPsg.psg.write(0x0Cu); engPsg.psg.write(0x90u);
+        engFm.psg.write(0x8Au);  engFm.psg.write(0x0Cu);  engFm.psg.write(0x90u);
+        std::vector<int16_t> bufPsg, bufFm;
+        engPsg.mixFrame(bufPsg);
+        engFm.mixFrame(bufFm);
+        bool diff = false;
+        int32_t maxFm = 0;
+        for (size_t i = 0; i < bufPsg.size(); ++i) {
+            if (bufPsg[i] != bufFm[i]) diff = true;
+            maxFm = std::max(maxFm, std::abs(static_cast<int32_t>(bufFm[i])));
+        }
+        assert(diff && maxFm > 100);
+
+        // Mega Drive (PS2/PS4): AlwaysFm keeps full FM+PSG (same as Original), while AlwaysPsg
+        // renders the full YM2612 soundtrack in 8-bit square-wave PSG demake mode (non-zero & distinct).
+        algol::audio::AudioEngine mdOrig{}, mdFm{}, mdPsgDemake{};
+        auto setupMdNote = [](algol::audio::AudioEngine& eng) {
+            eng.ym2612.enabled = true;
+            eng.ym2612.writePort(0, 0xA4); eng.ym2612.writePort(1, 0x22); // block 4, fnum hi
+            eng.ym2612.writePort(0, 0xA0); eng.ym2612.writePort(1, 0x69); // fnum lo (~440 Hz)
+            eng.ym2612.writePort(0, 0x4C); eng.ym2612.writePort(1, 0x08); // low attenuation (loud)
+            eng.ym2612.writePort(0, 0x28); eng.ym2612.writePort(1, 0xF0); // key-on ch 0
+            eng.psg.write(0x8Au); eng.psg.write(0x10u); eng.psg.write(0x94u); // accompanying MD PSG
+        };
+        setupMdNote(mdOrig); mdOrig.soundMode = algol::core::SoundMode::Original;
+        setupMdNote(mdFm);   mdFm.soundMode = algol::core::SoundMode::AlwaysFm;
+        setupMdNote(mdPsgDemake); mdPsgDemake.soundMode = algol::core::SoundMode::AlwaysPsg;
+        std::vector<int16_t> bOrig, bFm, bDemake;
+        mdOrig.mixFrame(bOrig);
+        mdFm.mixFrame(bFm);
+        mdPsgDemake.mixFrame(bDemake);
+        assert(bOrig == bFm); // PS2/PS4 AlwaysFm preserves full FM + PSG audio
+        bool demakeDiff = false;
+        int32_t maxDemake = 0;
+        for (size_t i = 0; i < bOrig.size(); ++i) {
+            if (bOrig[i] != bDemake[i]) demakeDiff = true;
+            maxDemake = std::max(maxDemake, std::abs(static_cast<int32_t>(bDemake[i])));
+        }
+        assert(demakeDiff && maxDemake > 200);
+    }
+
+    // Persistent UserSettings save/load round-trip (saves/user_settings.json)
+    {
+        const std::filesystem::path cfgPath = "build/test_user_settings_roundtrip.json";
+        std::error_code ec;
+        std::filesystem::remove(cfgPath, ec);
+        algol::core::UserSettings out{};
+        out.language = algol::core::Language::EnUS;
+        out.graphicStyle = algol::core::GraphicStyle::Classic;
+        out.scanlines = algol::core::ScanlinePreset::Strong;
+        out.sharpen = true;
+        out.aspectRatio = algol::core::AspectRatio::Ratio16x9;
+        out.showMaps = false;
+        out.fullscreenMapOpacity = 0.5f;
+        out.xpMultiplier = 4.0;
+        out.mesetaMultiplier = 2.0;
+        out.soundMode = algol::core::SoundMode::AlwaysFm;
+        out.autosaveEnabled = false;
+        assert(algol::core::saveUserSettings(out, cfgPath));
+
+        algol::core::UserSettings loaded{};
+        assert(algol::core::loadUserSettings(loaded, cfgPath));
+        assert(loaded == out);
+        std::filesystem::remove(cfgPath, ec);
     }
 
     std::cout << "[C++ Tests] All Algol Phases 0-6.3 (PS1 + PS2 + PS4) tests passed!\n";
