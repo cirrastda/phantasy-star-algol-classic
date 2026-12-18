@@ -37,7 +37,7 @@ Every QA validation run MUST verify the game against these exact baselines. Any 
 - **Palma Landmarks (ROM `0xE935` verified)**:
   - Towns: `Camineet (82, 44)`, `Parolit (70, 55)`, `Scion (103, 43)`, `Bortevo (118, 77)`, `Gothic (67, 28)`, `Loar (14, 14)`, `Abion (24, 48)`, `Eppi (85, 76)`, `Spaceport (54, 54)`.
   - Dungeons: `Odin Cave (76, 63)`, `Medusa Twr (22, 35)`, `Medusa Cv (25, 45)`, `Naula Cave (114, 6)`, `North Cave (98, 9)`, `Baya Malay (104, 18)`, `Iala Cave (104, 32)`, `Bortevo Cv (118, 54)`, `Eppi Cave (50, 80)`, `Triada (32, 76)`.
-- **3D Dungeons**: Accurate walls/corridors + POIs for chests, NPCs, bosses, traps, and secret passages.
+- **3D Dungeons**: Accurate walls/corridors decoded from `0xCB00..0xCBFF` (`raw & 0x07`: `0`=Floor, `1`=Wall, `2..6`=Door, `7`=Secret; `raw & 0x08`=Event; `raw & 0x80`=Opened), BFS reachability filtering out completely inaccessible walled-off pockets, stylized vector mini-icons per cell, and a 2-row visual icon legend below the map.
 
 ## 5. Audio
 - **WaveOut PCM Output**: Active audio during gameplay (non-zero PCM amplitude after boot).

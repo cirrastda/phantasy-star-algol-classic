@@ -117,7 +117,9 @@ int main(int argc, char** argv) {
     algol::runtime::SmsMachine machine{};
     algol::runtime::SmsMachine ps1FmCoproc{};
     bool ps1FmCoprocReady = false;
+    bool ps1FmCoprocSongActive = false;
     auto resetPs1FmCoproc = [&]() {
+        ps1FmCoprocSongActive = false;
         if (!ps1FmCoprocReady) return;
         ps1FmCoproc.reset();
         ps1FmCoproc.audio.ym2413.enabled = true;
@@ -127,6 +129,27 @@ int main(int argc, char** argv) {
         ps1FmCoproc.runSoundDriverCall(0x8000u);
         ps1FmCoproc.ram[0x0000u] = 0x01u;
         ps1FmCoproc.ram[0x0004u] = 0x80u; // 0x80 = idle/no-op in PS1 sound driver (0x00 silences all)
+    };
+    auto triggerPs1FmCmd = [&](uint8_t cmd) {
+        if (!ps1FmCoprocReady) return;
+        if (cmd >= 0x81u && cmd <= 0x9Fu) ps1FmCoprocSongActive = true;
+        ps1FmCoproc.ram[0x0004u] = cmd;
+        ps1FmCoproc.runSoundDriverCall(0x8052u);
+        ps1FmCoproc.ram[0x0004u] = 0x80u;
+    };
+    auto seedPs1FmForCurrentScene = [&]() {
+        if (!ps1FmCoprocReady) return;
+        resetPs1FmCoproc();
+        const uint8_t gm = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
+        uint8_t bgm = 0x81u; // Title
+        if (gm == 0x0Cu) bgm = 0x83u; // Battle
+        else if (algol::hooks::ps1::isDungeonActive(machine.ram)) bgm = 0x87u; // Dungeon
+        else if (algol::hooks::ps1::isTownActive(machine.ram)) bgm = 0x84u; // Town
+        else if (gm >= 0x08u) {
+            const uint8_t p = algol::hooks::ps1::planetForRam(machine.ram);
+            bgm = (p == 1u) ? 0x85u : ((p == 2u) ? 0x86u : 0x82u); // Overworld
+        }
+        triggerPs1FmCmd(bgm);
     };
     auto findPs1JpFmRom = [&]() -> std::filesystem::path {
         const std::vector<std::filesystem::path> dirs = { "build/rom_pipeline/normalized_roms", "roms" };
@@ -682,6 +705,7 @@ int main(int argc, char** argv) {
             if (machine.rom.empty() || !machine.deserializeState(payload)) return false;
             automap = algol::hooks::AutomapTracker(16, 16);
             rewardScaler.reset(machine.ram);
+            seedPs1FmForCurrentScene();
             prevInDungeon = algol::hooks::ps1::isDungeonActive(machine.ram);
             prevInTown = !prevInDungeon && algol::hooks::ps1::isTownActive(machine.ram);
             prevMode = machine.ram[algol::hooks::ps1::addr::kGameMode & 0x1FFFu];
@@ -1223,20 +1247,23 @@ int main(int argc, char** argv) {
                             // Keep the authentic JP YM2413 FM sound driver synchronized with PS1's 0xC004 song/SFX queue
                             if (!machine.pendingSoundCmds.empty()) {
                                 for (uint8_t cmd : machine.pendingSoundCmds) {
-                                    ps1FmCoproc.ram[0x0004u] = cmd;
-                                    ps1FmCoproc.runSoundDriverCall(0x8052u);
-                                    ps1FmCoproc.ram[0x0004u] = 0x80u; // idle
+                                    triggerPs1FmCmd(cmd);
                                 }
                             } else {
                                 ps1FmCoproc.ram[0x0004u] = 0x80u; // idle
                                 ps1FmCoproc.runSoundDriverCall(0x8052u);
                             }
                         }
+                        bool usedJpFm = false;
                         if (settings.soundMode == algol::core::SoundMode::AlwaysFm &&
                             machine.audio.ym2413.writeCount == 0 && ps1FmCoprocReady &&
-                            ps1FmCoproc.audio.ym2413.writeCount > 0) {
+                            ps1FmCoprocSongActive && ps1FmCoproc.audio.ym2413.hasActiveVoice()) {
                             ps1FmCoproc.audio.mixFrame(audioFrameBuf);
-                        } else {
+                            int32_t peak = 0;
+                            for (int16_t s : audioFrameBuf) peak = std::max(peak, std::abs(static_cast<int32_t>(s)));
+                            usedJpFm = (peak > 8);
+                        }
+                        if (!usedJpFm) {
                             machine.audio.mixFrame(audioFrameBuf);
                         }
                         audioOut.submitFrame(audioFrameBuf);
@@ -1265,7 +1292,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     const auto party = algol::hooks::ps1::readPartyFromSmsRam(machine.ram);
-                    algol::hooks::ps1::updateAutomapFromSmsRam(machine.ram, automap);
+                    algol::hooks::ps1::updateAutomapFromSmsRam(machine.ram, automap, &machine.rom);
                     const bool inDungeon = algol::hooks::ps1::isDungeonActive(machine.ram);
                     const bool inTown = algol::hooks::ps1::isTownActive(machine.ram);
                     const std::string areaLabel = inDungeon

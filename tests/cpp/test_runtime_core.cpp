@@ -660,6 +660,40 @@ int main() {
         ram[p1::addr::kLocationId & 0x1FFFu] = 0x14u;
         assert(p1::planetForRam(ram) == 2u);
         assert(p1::townNameForRam(ram) == "Skure");
+
+        // PS1 3D Dungeon Automap: bit-accurate 0xCB00 decoding + reachability BFS hiding inaccessible pockets
+        std::array<uint8_t, 8192> dRam{};
+        dRam[p1::addr::kGameMode & 0x1FFFu] = 0x0Au; // 3D Dungeon
+        dRam[p1::addr::kDungeonPosYX & 0x1FFFu] = 0x11u; // Player at (1, 1)
+        for (uint16_t i = 0; i < 256u; ++i) dRam[(p1::addr::kDungeonMapBuffer + i) & 0x1FFFu] = 0x01u; // all walls
+        dRam[(p1::addr::kDungeonMapBuffer + 0x11u) & 0x1FFFu] = 0x00u; // (1,1) Floor
+        dRam[(p1::addr::kDungeonMapBuffer + 0x12u) & 0x1FFFu] = 0x04u; // (2,1) Normal Door
+        dRam[(p1::addr::kDungeonMapBuffer + 0x13u) & 0x1FFFu] = 0x07u; // (3,1) Secret/Fake Wall
+        dRam[(p1::addr::kDungeonMapBuffer + 0x14u) & 0x1FFFu] = 0x08u; // (4,1) Reachable Floor Event
+        dRam[(p1::addr::kDungeonMapBuffer + 0xEEu) & 0x1FFFu] = 0x00u; // (14,14) Unreachable isolated corridor!
+        algol::hooks::AutomapTracker dMap(16, 16);
+        p1::updateAutomapFromSmsRam(dRam, dMap);
+        assert(dMap.cellAt(1, 1) == algol::hooks::MapCellKind::Floor);
+        assert(dMap.cellAt(2, 1) == algol::hooks::MapCellKind::Door);
+        assert(dMap.cellAt(3, 1) == algol::hooks::MapCellKind::SecretDoor);
+        assert(dMap.cellAt(4, 1) == algol::hooks::MapCellKind::Npc);
+        assert(dMap.cellAt(14, 14) == algol::hooks::MapCellKind::Wall); // unreachable corridor hidden!
+
+        // Synthetic Bank 3 POI table check: Odin (kind=3) -> Npc, Chest (kind=1) -> ChestClosed, Exit (dest=0xFF) -> StairsUp
+        std::vector<uint8_t> dRom(0xFA00u, 0xFFu);
+        dRom[0x685A] = 0x21u; dRom[0x685B] = 0x5Cu; dRom[0x685C] = 0xAFu;
+        dRom[0x68CE] = 0x21u; dRom[0x68CF] = 0x73u; dRom[0x68D0] = 0xB4u;
+        // 0xEF5C: floor 0, pos 0x14 -> kind 3 (NPC like Odin); floor 0, pos 0x15 -> kind 1 (Chest)
+        dRom[0xEF5C] = 0x00u; dRom[0xEF5D] = 0x14u; dRom[0xEF5E] = 0x0Au; dRom[0xEF5F] = 0xC5u; dRom[0xEF60] = 0x03u;
+        dRom[0xEF63] = 0x00u; dRom[0xEF64] = 0x15u; dRom[0xEF65] = 0x01u; dRom[0xEF66] = 0xC6u; dRom[0xEF67] = 0x01u;
+        // 0xF473: floor 0, pos 0x16 -> dest 0xFF (Exit / StairsUp)
+        dRom[0xF473] = 0x00u; dRom[0xF474] = 0x16u; dRom[0xF475] = 0xFFu;
+        dRam[(p1::addr::kDungeonMapBuffer + 0x15u) & 0x1FFFu] = 0x08u;
+        dRam[(p1::addr::kDungeonMapBuffer + 0x16u) & 0x1FFFu] = 0x0Cu;
+        p1::updateAutomapFromSmsRam(dRam, dMap, &dRom);
+        assert(dMap.cellAt(4, 1) == algol::hooks::MapCellKind::Npc);
+        assert(dMap.cellAt(5, 1) == algol::hooks::MapCellKind::ChestClosed);
+        assert(dMap.cellAt(6, 1) == algol::hooks::MapCellKind::StairsUp);
     }
 
     // SMS YM2413 FM detection latch (port 0xF2) and AlwaysFm vs AlwaysPsg distinct PCM synthesis

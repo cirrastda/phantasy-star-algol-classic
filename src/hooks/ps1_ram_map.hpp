@@ -293,7 +293,11 @@ inline PartyStatusSnapshot readPartyFromSmsRam(const std::array<uint8_t, 8192>& 
     return snap;
 }
 
-inline void updateAutomapFromSmsRam(const std::array<uint8_t, 8192>& ram, AutomapTracker& tracker) {
+inline void updateAutomapFromSmsRam(
+    const std::array<uint8_t, 8192>& ram,
+    AutomapTracker& tracker,
+    const std::vector<uint8_t>* rom = nullptr
+) {
     const auto r8 = [&](uint16_t a) -> uint8_t { return ram[a & 0x1FFFu]; };
     uint8_t ox = 0;
     uint8_t oy = 0;
@@ -306,22 +310,89 @@ inline void updateAutomapFromSmsRam(const std::array<uint8_t, 8192>& ram, Automa
     const uint8_t y = static_cast<uint8_t>((posYX >> 4) & 0x0Fu);
 
     if (inDungeon) {
-        // Read the entire 16x16 active dungeon floor directly from 0xCB00..0xCBFF
+        // Phantasy Star I 3D dungeon buffer (0xCB00..0xCBFF, verified from ROM 0x66F1 / 0x680A / 0x684C / 0x6BCA):
+        //   bits 0..2 (raw & 0x07): 0=Floor, 1=Solid Wall, 2..6=Doors, 7=Fake/Secret Wall
+        //   bit  3    (raw & 0x08): Special Event / POI cell (resolved via Bank 3 tables 0xAF5C & 0xB473 when ROM is provided)
+        //   bit  7    (raw & 0x80): Opened / Triggered flag
+        const uint8_t floorId = r8(addr::kDungeonFloor);
+        const bool hasRomPoiTables = rom != nullptr && rom->size() > 0xF800u &&
+            (*rom)[0x685A] == 0x21u && (*rom)[0x685B] == 0x5Cu && (*rom)[0x685C] == 0xAFu &&
+            (*rom)[0x68CE] == 0x21u && (*rom)[0x68CF] == 0x73u && (*rom)[0x68D0] == 0xB4u;
+
+        auto lookupRomPoi = [&](uint8_t cellPosYX, bool fallbackOpened) -> MapCellKind {
+            if (hasRomPoiTables) {
+                // 1) Bank 3 0xAF5C (file offset 0xEF5C, stride 7): [floor, posYX, flagLo, flagHi, kind, argLo, argHi]
+                //    kind 0..2 = Chest (flag in RAM tells opened vs closed), kind >= 3 = NPC / Special Event (e.g. Odin)
+                constexpr size_t kOffChestNpc = 0xC000u + (0xAF5Cu - 0x8000u);
+                for (size_t a = kOffChestNpc; a + 7u <= rom->size() && (*rom)[a] != 0xFFu; a += 7u) {
+                    if ((*rom)[a] == floorId && (*rom)[a + 1u] == cellPosYX) {
+                        const uint16_t flagAddr = static_cast<uint16_t>((*rom)[a + 2u] | (static_cast<uint16_t>((*rom)[a + 3u]) << 8));
+                        const uint8_t evKind = (*rom)[a + 4u];
+                        if (evKind >= 3u) return MapCellKind::Npc;
+                        const bool looted = (flagAddr >= 0xC000u && flagAddr < 0xE000u) ? (r8(flagAddr) != 0u) : fallbackOpened;
+                        return looted ? MapCellKind::ChestOpen : MapCellKind::ChestClosed;
+                    }
+                }
+                // 2) Bank 3 0xB473 (file offset 0xF473, stride 5): [floor, posYX, destType, ...]
+                //    destType 0xFF = Exit to Overworld (StairsUp), 0x00 = Pitfall/Trap, else Stairs Up/Down
+                constexpr size_t kOffStairsTrap = 0xC000u + (0xB473u - 0x8000u);
+                for (size_t a = kOffStairsTrap; a + 5u <= rom->size() && (*rom)[a] != 0xFFu; a += 5u) {
+                    if ((*rom)[a] == floorId && (*rom)[a + 1u] == cellPosYX) {
+                        const uint8_t dest = (*rom)[a + 2u];
+                        if (dest == 0xFFu) return MapCellKind::StairsUp;
+                        if (dest == 0x00u) return MapCellKind::Trap;
+                        return (dest > floorId) ? MapCellKind::StairsDown : MapCellKind::StairsUp;
+                    }
+                }
+            }
+            return fallbackOpened ? MapCellKind::ChestOpen : MapCellKind::Npc;
+        };
+
+        // Flood-fill (BFS) from the player's position (x, y) hides unreachable walled-off ROM padding corridors.
+        std::array<bool, 256> reachable{};
+        std::array<uint8_t, 256> q{};
+        size_t qHead = 0, qTail = 0;
+        const uint8_t startIdx = static_cast<uint8_t>((y << 4) | x);
+        reachable[startIdx] = true;
+        q[qTail++] = startIdx;
+        while (qHead < qTail) {
+            const uint8_t cur = q[qHead++];
+            const int curX = cur & 0x0F;
+            const int curY = (cur >> 4) & 0x0F;
+            static constexpr int kDx[4] = { 0, 1, 0, -1 };
+            static constexpr int kDy[4] = { -1, 0, 1, 0 };
+            for (int d = 0; d < 4; ++d) {
+                const int nx = curX + kDx[d];
+                const int ny = curY + kDy[d];
+                if (nx < 0 || nx >= 16 || ny < 0 || ny >= 16) continue;
+                const uint8_t nIdx = static_cast<uint8_t>((ny << 4) | nx);
+                if (reachable[nIdx]) continue;
+                const uint8_t nRaw = r8(static_cast<uint16_t>(addr::kDungeonMapBuffer + nIdx));
+                const uint8_t nGeom = static_cast<uint8_t>(nRaw & 0x07u);
+                if (nGeom == 1u) continue; // Solid wall blocks reachability
+                reachable[nIdx] = true;
+                q[qTail++] = nIdx;
+            }
+        }
+
         for (uint8_t cy = 0; cy < 16u; ++cy) {
             for (uint8_t cx = 0; cx < 16u; ++cx) {
-                const uint8_t raw = r8(static_cast<uint16_t>(addr::kDungeonMapBuffer + cy * 16u + cx));
-                const uint8_t tileType = static_cast<uint8_t>(raw & 0x0Fu);
+                const uint8_t idx = static_cast<uint8_t>((cy << 4) | cx);
+                const uint8_t raw = r8(static_cast<uint16_t>(addr::kDungeonMapBuffer + idx));
+                const uint8_t geom = static_cast<uint8_t>(raw & 0x07u);
+                const bool hasEvent = (raw & 0x08u) != 0u;
+                const bool opened = (raw & 0x80u) != 0u;
+
                 MapCellKind kind = MapCellKind::Floor;
-                if (tileType == 1u) kind = MapCellKind::Wall;
-                else if (tileType == 2u || tileType == 3u) kind = MapCellKind::Door;
-                else if (tileType == 4u) kind = MapCellKind::StairsUp;
-                else if (tileType == 5u) kind = MapCellKind::StairsDown;
-                else if (tileType == 6u) kind = MapCellKind::Trap;
-                else if (tileType == 7u) kind = MapCellKind::SecretDoor;
-                else if (tileType == 8u || tileType == 0x0Au) kind = MapCellKind::ChestClosed;
-                else if (tileType == 9u) kind = MapCellKind::ChestOpen;
-                else if (tileType == 0x0Bu) kind = MapCellKind::Npc;
-                else if (tileType >= 0x0Cu) kind = MapCellKind::Boss;
+                if (geom == 1u || !reachable[idx]) {
+                    kind = MapCellKind::Wall;
+                } else if (geom == 7u) {
+                    kind = MapCellKind::SecretDoor;
+                } else if (geom >= 2u && geom <= 6u) {
+                    kind = hasEvent ? lookupRomPoi(idx, opened) : MapCellKind::Door;
+                } else if (hasEvent) {
+                    kind = lookupRomPoi(idx, opened);
+                }
                 tracker.markPoi(cx, cy, kind);
             }
         }

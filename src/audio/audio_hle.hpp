@@ -169,6 +169,18 @@ public:
         writeCount++;
     }
 
+    bool hasActiveVoice() const noexcept {
+        if (!enabled || writeCount == 0) return false;
+        const bool rhythmMode = (regs[0x0E] & 0x20u) != 0u;
+        const int melodicCh = rhythmMode ? 6 : 9;
+        for (int ch = 0; ch < melodicCh; ++ch) {
+            if ((regs[0x20 + ch] & 0x10u) != 0u && (regs[0x30 + ch] & 0x0Fu) < 15u) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     int32_t stepSample(uint32_t sampleRate) noexcept {
         if (!enabled || writeCount == 0) return 0;
         constexpr double kTwoPi = 6.283185307179586;

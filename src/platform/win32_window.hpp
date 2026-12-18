@@ -999,28 +999,33 @@ private:
                         const int cx = cmd.rect.x + offX;
                         const int cy = mapTop + 34 + (cmd.rect.y - hud.layout.automapRect.y - 34);
                         const auto kind = static_cast<algol::hooks::MapCellKind>(cmd.meta);
-                        const wchar_t* glyph = nullptr;
-                        Gdiplus::Color col = dungeonCellStyle(kind, glyph);
-                        Gdiplus::SolidBrush cellBr(col);
-                        g.FillRectangle(&cellBr, cx, cy, cmd.rect.width, cmd.rect.height);
-                        if (glyph) {
-                            Gdiplus::RectF cRc(static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(cmd.rect.width), static_cast<float>(cmd.rect.height));
-                            g.DrawString(glyph, -1, &fSmall, cRc, &fmtCenter, &brWhite);
-                        }
+                        drawDungeonCellIcon(g, cx, cy, cmd.rect.width, cmd.rect.height, kind);
                     } else if (cmd.kind == algol::hud::HudCommandKind::AutomapPlayerMarker) {
                         const int cx = cmd.rect.x + offX;
                         const int cy = mapTop + 34 + (cmd.rect.y - hud.layout.automapRect.y - 34);
-                        Gdiplus::SolidBrush pBr(Gdiplus::Color(255, 16, 185, 129));
-                        g.FillRectangle(&pBr, cx, cy, cmd.rect.width, cmd.rect.height);
-                        const wchar_t* arrow = cmd.meta == 1 ? L">" : (cmd.meta == 2 ? L"v" : (cmd.meta == 3 ? L"<" : L"^"));
-                        Gdiplus::RectF pRc(static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(cmd.rect.width), static_cast<float>(cmd.rect.height));
-                        g.DrawString(arrow, -1, &fSmall, pRc, &fmtCenter, &brWhite);
+                        drawDungeonPlayerIcon(g, cx, cy, cmd.rect.width, cmd.rect.height, cmd.meta);
                     }
                 }
 
-                // Compact POI legend at bottom of Dungeon panel
-                Gdiplus::RectF legRc(static_cast<float>(cardX + 6), static_cast<float>(mapTop + mapH - 22), static_cast<float>(cardW - 12), 18.0f);
-                g.DrawString(L"B:Baú  !:Boss  i:NPC  X:Armad.  S:Secr.", -1, &fSmall, legRc, &fmtCenter, &brCyan);
+                // Clean 2-row visual icon legend at bottom of Dungeon panel
+                struct LegendItem { algol::hooks::MapCellKind kind; const wchar_t* label; };
+                static constexpr LegendItem kLeg[6] = {
+                    { algol::hooks::MapCellKind::Door,        L"Porta" },
+                    { algol::hooks::MapCellKind::SecretDoor,  L"Secreto" },
+                    { algol::hooks::MapCellKind::ChestClosed, L"Baú" },
+                    { algol::hooks::MapCellKind::StairsUp,    L"Escada" },
+                    { algol::hooks::MapCellKind::Trap,        L"Armad." },
+                    { algol::hooks::MapCellKind::Npc,         L"NPC" }
+                };
+                const int legTop = mapTop + mapH - 36;
+                const int colW = (cardW - 16) / 3;
+                for (int li = 0; li < 6; ++li) {
+                    const int lx = cardX + 8 + (li % 3) * colW;
+                    const int ly = legTop + (li / 3) * 16;
+                    drawDungeonCellIcon(g, lx, ly + 1, 12, 12, kLeg[li].kind);
+                    Gdiplus::RectF lRc(static_cast<float>(lx + 15), static_cast<float>(ly), static_cast<float>(colW - 16), 15.0f);
+                    g.DrawString(kLeg[li].label, -1, &fSmall, lRc, &fmtLeft, &brCyan);
+                }
             } else {
                 std::wstring hdrTxt;
                 if (hud.automap.isTown) {
@@ -1067,21 +1072,102 @@ private:
         (void)settings;
     }
 
-    static Gdiplus::Color dungeonCellStyle(algol::hooks::MapCellKind kind, const wchar_t*& outGlyph) noexcept {
-        outGlyph = nullptr;
-        switch (kind) {
-            case algol::hooks::MapCellKind::Wall:        return Gdiplus::Color(255, 100, 116, 139);
-            case algol::hooks::MapCellKind::Door:        return Gdiplus::Color(255, 6, 182, 212);
-            case algol::hooks::MapCellKind::SecretDoor:  outGlyph = L"S"; return Gdiplus::Color(255, 168, 85, 247);
-            case algol::hooks::MapCellKind::StairsUp:    outGlyph = L"^"; return Gdiplus::Color(255, 245, 158, 11);
-            case algol::hooks::MapCellKind::StairsDown:  outGlyph = L"v"; return Gdiplus::Color(255, 217, 119, 6);
-            case algol::hooks::MapCellKind::ChestClosed: outGlyph = L"B"; return Gdiplus::Color(255, 234, 179, 8);
-            case algol::hooks::MapCellKind::ChestOpen:   return Gdiplus::Color(255, 71, 85, 105);
-            case algol::hooks::MapCellKind::Trap:        outGlyph = L"X"; return Gdiplus::Color(255, 236, 72, 153);
-            case algol::hooks::MapCellKind::Npc:         outGlyph = L"i"; return Gdiplus::Color(255, 56, 189, 248);
-            case algol::hooks::MapCellKind::Boss:        outGlyph = L"!"; return Gdiplus::Color(255, 239, 68, 68);
-            case algol::hooks::MapCellKind::Floor:
-            default:                                     return Gdiplus::Color(255, 30, 41, 59);
+    static void drawDungeonPlayerIcon(Gdiplus::Graphics& g, int cx, int cy, int cw, int ch, uint32_t facing) {
+        Gdiplus::SolidBrush bgBr(Gdiplus::Color(255, 16, 185, 129));
+        g.FillRectangle(&bgBr, cx, cy, cw, ch);
+        Gdiplus::SolidBrush arrBr(Gdiplus::Color(255, 255, 255, 255));
+        const float mx = cx + cw * 0.5f;
+        const float my = cy + ch * 0.5f;
+        const float r = std::max(2.5f, std::min(cw, ch) * 0.34f);
+        Gdiplus::PointF pts[3];
+        if (facing == 1u) { // East
+            pts[0] = { mx + r, my }; pts[1] = { mx - r, my - r }; pts[2] = { mx - r, my + r };
+        } else if (facing == 2u) { // South
+            pts[0] = { mx, my + r }; pts[1] = { mx - r, my - r }; pts[2] = { mx + r, my - r };
+        } else if (facing == 3u) { // West
+            pts[0] = { mx - r, my }; pts[1] = { mx + r, my - r }; pts[2] = { mx + r, my + r };
+        } else { // North
+            pts[0] = { mx, my - r }; pts[1] = { mx - r, my + r }; pts[2] = { mx + r, my + r };
+        }
+        g.FillPolygon(&arrBr, pts, 3);
+    }
+
+    static void drawDungeonCellIcon(Gdiplus::Graphics& g, int cx, int cy, int cw, int ch, algol::hooks::MapCellKind kind) {
+        using K = algol::hooks::MapCellKind;
+        if (kind == K::Wall) {
+            Gdiplus::SolidBrush wallBr(Gdiplus::Color(255, 100, 116, 139));
+            g.FillRectangle(&wallBr, cx, cy, cw, ch);
+            return;
+        }
+        // Floor base for all passable / POI cells
+        Gdiplus::SolidBrush flrBr(Gdiplus::Color(255, 30, 41, 59));
+        g.FillRectangle(&flrBr, cx, cy, cw, ch);
+        if (kind == K::Floor) return;
+
+        const float pad = std::max(1.0f, std::min(cw, ch) * 0.14f);
+        const float ix = cx + pad;
+        const float iy = cy + pad;
+        const float iw = std::max(2.0f, cw - pad * 2.0f);
+        const float ih = std::max(2.0f, ch - pad * 2.0f);
+
+        if (kind == K::Door) {
+            // Cyan doorway arch icon
+            Gdiplus::SolidBrush dBg(Gdiplus::Color(255, 8, 145, 178));
+            Gdiplus::Pen dPen(Gdiplus::Color(255, 165, 243, 252), 1.2f);
+            g.FillRectangle(&dBg, ix, iy, iw, ih);
+            g.DrawRectangle(&dPen, ix, iy, iw, ih);
+            Gdiplus::SolidBrush knob(Gdiplus::Color(255, 254, 240, 138));
+            g.FillEllipse(&knob, ix + iw * 0.62f, iy + ih * 0.44f, std::max(1.5f, iw * 0.22f), std::max(1.5f, ih * 0.22f));
+        } else if (kind == K::SecretDoor) {
+            // Purple secret wall with glowing diagonal shimmer
+            Gdiplus::SolidBrush sBg(Gdiplus::Color(255, 126, 34, 206));
+            g.FillRectangle(&sBg, cx, cy, cw, ch);
+            Gdiplus::Pen sPen(Gdiplus::Color(255, 233, 213, 255), 1.3f);
+            g.DrawLine(&sPen, ix, iy + ih, ix + iw, iy);
+            g.DrawRectangle(&sPen, ix, iy, iw, ih);
+        } else if (kind == K::ChestClosed) {
+            // Golden treasure chest icon (box + lid band + bright clasp)
+            Gdiplus::SolidBrush cBody(Gdiplus::Color(255, 217, 119, 6));
+            Gdiplus::SolidBrush cLid(Gdiplus::Color(255, 250, 204, 21));
+            Gdiplus::Pen cRim(Gdiplus::Color(255, 120, 53, 15), 1.0f);
+            g.FillRectangle(&cBody, ix, iy + ih * 0.35f, iw, ih * 0.65f);
+            g.FillRectangle(&cLid, ix, iy, iw, ih * 0.42f);
+            g.DrawRectangle(&cRim, ix, iy, iw, ih);
+            Gdiplus::SolidBrush clasp(Gdiplus::Color(255, 255, 255, 255));
+            g.FillRectangle(&clasp, ix + iw * 0.38f, iy + ih * 0.32f, std::max(1.5f, iw * 0.24f), std::max(1.5f, ih * 0.28f));
+        } else if (kind == K::ChestOpen) {
+            Gdiplus::SolidBrush oBr(Gdiplus::Color(255, 71, 85, 105));
+            Gdiplus::Pen oPen(Gdiplus::Color(255, 148, 163, 184), 1.0f);
+            g.FillRectangle(&oBr, ix, iy + ih * 0.35f, iw, ih * 0.65f);
+            g.DrawRectangle(&oPen, ix, iy + ih * 0.35f, iw, ih * 0.65f);
+        } else if (kind == K::StairsUp || kind == K::StairsDown) {
+            // 3-step staircase icon (sky-blue up / warm-orange down)
+            Gdiplus::SolidBrush stBr(kind == K::StairsUp ? Gdiplus::Color(255, 56, 189, 248) : Gdiplus::Color(255, 249, 115, 22));
+            for (int s = 0; s < 3; ++s) {
+                const float stepH = ih * (0.33f * (s + 1));
+                const float sx = (kind == K::StairsUp) ? (ix + iw * (s / 3.0f)) : (ix + iw * ((2 - s) / 3.0f));
+                g.FillRectangle(&stBr, sx, iy + ih - stepH, iw / 3.0f + 0.5f, stepH);
+            }
+        } else if (kind == K::Trap) {
+            // Magenta-red X hazard icon
+            Gdiplus::Pen tPen(Gdiplus::Color(255, 244, 63, 94), 1.8f);
+            g.DrawLine(&tPen, ix, iy, ix + iw, iy + ih);
+            g.DrawLine(&tPen, ix + iw, iy, ix, iy + ih);
+        } else if (kind == K::Npc) {
+            // Cyan NPC circle + shoulders
+            Gdiplus::SolidBrush nBr(Gdiplus::Color(255, 56, 189, 248));
+            g.FillEllipse(&nBr, ix + iw * 0.25f, iy, iw * 0.5f, ih * 0.45f);
+            g.FillRectangle(&nBr, ix + iw * 0.12f, iy + ih * 0.52f, iw * 0.76f, ih * 0.45f);
+        } else if (kind == K::Boss) {
+            // Crimson diamond emblem
+            Gdiplus::SolidBrush bBr(Gdiplus::Color(255, 239, 68, 68));
+            Gdiplus::PointF dPts[4] = {
+                { ix + iw * 0.5f, iy },
+                { ix + iw, iy + ih * 0.5f },
+                { ix + iw * 0.5f, iy + ih },
+                { ix, iy + ih * 0.5f }
+            };
+            g.FillPolygon(&bBr, dPts, 4);
         }
     }
 
